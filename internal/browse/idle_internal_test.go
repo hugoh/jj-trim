@@ -173,6 +173,17 @@ func deleteOneItemFake(t *testing.T) *jj.Fake {
 // confirm screen, applies the batch, and feeds the returned cmd's result
 // back into Update — shared by all tests that exercise the full
 // apply-and-check-result cycle.
+// appliedFrom runs the apply half of the batch confirm returns; the other
+// half is the spinner tick.
+func appliedFrom(t *testing.T, cmd tea.Cmd) tea.Msg {
+	t.Helper()
+
+	batch, ok := cmd().(tea.BatchMsg)
+	require.True(t, ok, "confirm must return a batch")
+
+	return batch[0]()
+}
+
 func markConfirmApply(t *testing.T, m *model) *model {
 	t.Helper()
 
@@ -184,7 +195,7 @@ func markConfirmApply(t *testing.T, m *model) *model {
 	m = asModel(t, next)
 
 	require.NotNil(t, cmd)
-	next, _ = m.Update(cmd())
+	next, _ = m.Update(appliedFrom(t, cmd))
 	m = asModel(t, next)
 
 	return m

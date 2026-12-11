@@ -22,7 +22,12 @@ const templateFields = `"{\"change_id\":" ++ json(self.change_id()) ++ ` +
 	`",\"files_changed\":" ++ json(self.diff().files().len()) ++ ` +
 	`",\"lines_added\":" ++ json(self.diff().stat().total_added()) ++ ` +
 	`",\"lines_removed\":" ++ json(self.diff().stat().total_removed()) ++ ` +
-	`",\"has_tracked_remote\":" ++ json(self.local_bookmarks().filter(|b| b.tracked()).len() > 0)`
+	`",\"has_tracked_remote\":" ++ json(self.local_bookmarks().filter(|b| b.tracked()).len() > 0) ++ ` +
+	`",\"commit_id\":" ++ json(self.commit_id()) ++ ` +
+	`",\"remote_bookmarks\":[" ++ self.remote_bookmarks()` +
+	`.filter(|b| !b.tracked() && b.remote() != "git")` +
+	`.map(|b| "{\"name\":" ++ json(b.name()) ++ ",\"remote\":" ++ json(b.remote()) ++ "}")` +
+	`.join(",") ++ "]"`
 
 // Template is the -T template passed to `jj log`/`jj show` to get one JSON
 // object per line — used everywhere except the two GitCommitDuplicates
@@ -50,10 +55,33 @@ type shortestIDPrefix struct {
 	Rest   string `json:"rest"`
 }
 
+// RemoteRef is a bookmark on a remote that has no local counterpart.
+type RemoteRef struct {
+	Name   string `json:"name"`
+	Remote string `json:"remote"`
+}
+
+// String renders r the way jj spells it: name@remote.
+func (r RemoteRef) String() string {
+	return r.Name + "@" + r.Remote
+}
+
+// RemoteIDs returns c's remote bookmarks as name@remote strings.
+func (c Candidate) RemoteIDs() []string {
+	ids := make([]string, 0, len(c.RemoteBookmarks))
+	for _, ref := range c.RemoteBookmarks {
+		ids = append(ids, ref.String())
+	}
+
+	return ids
+}
+
 // Candidate is a single commit or bookmark surfaced by one of the
 // classification revsets, parsed from jj's own JSON template output.
 type Candidate struct {
 	ChangeID        string           `json:"change_id"`
+	CommitID        string           `json:"commit_id"`
+	RemoteBookmarks []RemoteRef      `json:"remote_bookmarks"`
 	ChangeIDShort   shortestIDPrefix `json:"change_id_short"`
 	Description     string           `json:"description"`
 	LocalBookmarks  []string         `json:"local_bookmarks"`

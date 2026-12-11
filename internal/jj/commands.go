@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
+
+const cmdBookmark = "bookmark"
 
 // Log runs `jj log` against revset with the given -T template and returns
 // captured stdout for parsing.
@@ -90,7 +93,7 @@ func BookmarkDelete(ctx context.Context, r Runner, names []string) error {
 		return nil
 	}
 
-	args := []string{"bookmark", "delete"}
+	args := []string{cmdBookmark, "delete"}
 	for _, name := range names {
 		args = append(args, ExactRevsetTerm(name))
 	}
@@ -208,4 +211,52 @@ func OpShow(ctx context.Context, r Runner, opID string) (string, error) {
 	}
 
 	return out, nil
+}
+
+// LocalBookmarkNames returns the names of all local bookmarks.
+func LocalBookmarkNames(ctx context.Context, r Runner) ([]string, error) {
+	out, err := r.Run(ctx, cmdBookmark, "list", "-T", `if(!remote, name ++ "\n")`)
+	if err != nil {
+		return nil, fmt.Errorf("jj bookmark list: %w", err)
+	}
+
+	return strings.Fields(out), nil
+}
+
+// RemoteBookmarksDelete deletes untracked bookmarks on remote in a single
+// push, so pre-push hooks run at most once. jj can only push the deletion of
+// a tracked bookmark, so they are tracked and deleted locally first. If a step
+// fails, whatever wasn't deleted is untracked again, which leaves no pending
+// deletion behind. This deliberately avoids `jj op restore`, which would also
+// rewind anything else that ran in the repo meanwhile.
+func RemoteBookmarksDelete(ctx context.Context, r Runner, remote string, names []string) error {
+	exact := make([]string, 0, len(names))
+	push := make([]string, 0, 4+2*len(names)) //nolint:mnd // 4 fixed args, 2 per name
+	push = append(push, "git", "push", "--remote", remote)
+
+	for _, name := range names {
+		term := ExactRevsetTerm(name)
+		exact = append(exact, term)
+		push = append(push, "--bookmark", term)
+	}
+
+	onRemote := []string{"--remote", ExactRevsetTerm(remote)}
+
+	for _, args := range [][]string{
+		slices.Concat([]string{cmdBookmark, "track"}, exact, onRemote),
+		slices.Concat([]string{cmdBookmark, "delete"}, exact),
+		push,
+	} {
+		if _, err := r.Run(ctx, args...); err != nil {
+			untrack := slices.Concat([]string{cmdBookmark, "untrack"}, exact, onRemote)
+			if _, untrackErr := r.Run(context.WithoutCancel(ctx), untrack...); untrackErr != nil {
+				return fmt.Errorf("jj %s %s: %w (cleaning up also failed: %w)",
+					args[0], args[1], err, untrackErr)
+			}
+
+			return fmt.Errorf("jj %s %s: %w", args[0], args[1], err)
+		}
+	}
+
+	return nil
 }

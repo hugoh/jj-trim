@@ -114,3 +114,17 @@ func KeepRevset(trunk, bookmarksExpr string, extraRoots ...string) string {
 func PrivateChainRevset(candidateID, keep string) string {
 	return fmt.Sprintf("::(%s) ~ (%s)", ChangeIDRevset(candidateID), keep)
 }
+
+// MergedRemoteBookmarks returns untracked remote bookmarks that are ancestors
+// of trunk. Unlike MergedBookmarks it includes trunk's own commit: trunk's
+// bookmark is excluded by name instead.
+func MergedRemoteBookmarks(trunk string) string {
+	return fmt.Sprintf("untracked_remote_bookmarks() & ::(%s)", trunk)
+}
+
+// UnmergedRemoteBookmarks is the complement of MergedRemoteBookmarks. It
+// keeps immutable commits, which untracked remote bookmarks are by default:
+// deleting the ref rewrites nothing.
+func UnmergedRemoteBookmarks(trunk string) string {
+	return fmt.Sprintf("untracked_remote_bookmarks() ~ ::(%s)", trunk)
+}

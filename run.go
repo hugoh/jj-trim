@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -216,14 +218,12 @@ func runBookmarks(
 		staleAfter = *cmd.StaleAfter
 	}
 
-	var merged, probablyMerged, stale []classify.Candidate
+	var found bookmarkBuckets
 
 	err := spin.Run(os.Stderr, "Classifying bookmarks…", func() error {
 		var err error
 
-		merged, probablyMerged, stale, err = classifyBookmarks(
-			ctx, r, trunk, cmd.Protected, staleAfter,
-		)
+		found, err = classifyAllBookmarks(ctx, r, trunk, cmd.Protected, staleAfter)
 
 		return err
 	})
@@ -231,50 +231,44 @@ func runBookmarks(
 		return fmt.Errorf("classifying bookmarks: %w", err)
 	}
 
-	legend := bookmarkLegend(merged, classify.ReasonMerged)
-	legend = append(legend, bookmarkLegend(probablyMerged, classify.ReasonProbablyMerged)...)
-	legend = append(legend, bookmarkLegend(stale, classify.ReasonStale)...)
+	remote := found.remote()
 
-	revset := bookmarksPreviewRevset(trunk, probablyMerged, stale)
-	if err := preview.Print(ctx, r, stdout, revset, legend, cmd.Explain); err != nil {
+	revset := bookmarksPreviewRevset(trunk, found.probablyMerged, found.stale) +
+		remoteRevsetUnion(remote)
+	if err := preview.Print(ctx, r, stdout, revset, found.legend(), cmd.Explain); err != nil {
 		return fmt.Errorf("printing preview: %w", err)
 	}
 
-	names := bookmarkNames(merged)
+	names := bookmarkNames(found.merged)
 
 	switch action {
 	case cmdLeafApply:
+		summarizeRemote(stdout, len(remote))
+
 		return applyMerged(ctx, r, stdout, names)
 	case cmdLeafReview:
-		return reviewBookmarks(ctx, r, stdin, stdout, merged, probablyMerged, stale, trunk)
+		return reviewCandidates(
+			ctx, r, stdin, stdout, found.items(trunk), bookmarkAction(remote),
+			newBookmarkContext(trunk),
+		)
 	case cmdLeafPreview:
 		fallthrough
 	default:
-		summarizeBookmarks(stdout, names, len(probablyMerged)+len(stale))
+		summarizeBookmarks(stdout, names, len(found.probablyMerged)+len(found.stale))
+		summarizeRemote(stdout, len(remote))
 
 		return nil
 	}
 }
 
-// reviewBookmarks launches `bookmarks review`: delete is the Action
-// (ref-only, matching --apply's certain-bucket scope), abandon is the
-// CascadeAction (delete + abandon the private commit chain — see
-// bookmarkItems/classify.PrivateChainRevset).
-func reviewBookmarks(
-	ctx context.Context,
-	r jj.Runner,
-	stdin io.Reader,
-	stdout io.Writer,
-	merged, probablyMerged, stale []classify.Candidate,
-	trunk string,
-) error {
-	items := bookmarkReviewItems(merged, probablyMerged, stale, trunk)
-	reviewAction := review.Action{
-		Verb: verbDelete, Past: pastDeleted, Apply: jj.BookmarkDelete,
+// bookmarkAction is the bookmarks review action: delete is ref-only
+// (matching apply's scope), abandon additionally abandons the private commit
+// chain (see bookmarkItems/classify.PrivateChainRevset).
+func bookmarkAction(remote []classify.Candidate) review.Action {
+	return review.Action{
+		Verb: verbDelete, Past: pastDeleted, Apply: bookmarkDeleter(remote),
 		CascadeAction: &review.Action{Verb: verbAbandon, Past: pastAbandoned, Apply: jj.Abandon},
 	}
-
-	return reviewCandidates(ctx, r, stdin, stdout, items, reviewAction, newBookmarkContext(trunk))
 }
 
 // bookmarkReviewItems builds the review.Item list for `bookmarks review`:
@@ -338,6 +332,10 @@ func bookmarksExceptSelf(c classify.Candidate) string {
 // classify.PrivateChainRevset's doc comment).
 func newBookmarkContext(trunk string) review.ContextFetcher {
 	return func(ctx context.Context, r jj.Runner, c classify.Candidate) (string, error) {
+		if len(c.RemoteBookmarks) > 0 {
+			return remoteContext(ctx, r, c)
+		}
+
 		show, err := jj.Show(ctx, r, c.ChangeID)
 		if err != nil {
 			return "", fmt.Errorf("showing candidate %s: %w", c.ChangeID, err)
@@ -441,6 +439,57 @@ func classifyBookmarks(
 	}
 
 	return merged, probablyMerged, stale, nil
+}
+
+type bookmarkBuckets struct {
+	merged, probablyMerged, stale []classify.Candidate
+	remoteMerged, remoteProbably  []classify.Candidate
+}
+
+func classifyAllBookmarks(
+	ctx context.Context,
+	r jj.Runner,
+	trunk string,
+	protectedGlobs []string,
+	staleAfter time.Duration,
+) (bookmarkBuckets, error) {
+	var (
+		b   bookmarkBuckets
+		err error
+	)
+
+	b.merged, b.probablyMerged, b.stale, err = classifyBookmarks(
+		ctx, r, trunk, protectedGlobs, staleAfter,
+	)
+	if err != nil {
+		return b, err
+	}
+
+	b.remoteMerged, b.remoteProbably, err = remoteBookmarks(ctx, r, trunk, protectedGlobs)
+
+	return b, err
+}
+
+func (b bookmarkBuckets) remote() []classify.Candidate {
+	return slices.Concat(b.remoteMerged, b.remoteProbably)
+}
+
+func (b bookmarkBuckets) legend() []classify.LegendEntry {
+	return slices.Concat(
+		bookmarkLegend(b.merged, classify.ReasonMerged),
+		bookmarkLegend(b.probablyMerged, classify.ReasonProbablyMerged),
+		bookmarkLegend(b.stale, classify.ReasonStale),
+		remoteLegend(b.remoteMerged, classify.ReasonMerged),
+		remoteLegend(b.remoteProbably, classify.ReasonProbablyMerged),
+	)
+}
+
+func (b bookmarkBuckets) items(trunk string) []review.Item {
+	return slices.Concat(
+		bookmarkReviewItems(b.merged, b.probablyMerged, b.stale, trunk),
+		remoteItems(b.remoteMerged, classify.ReasonMerged),
+		remoteItems(b.remoteProbably, classify.ReasonProbablyMerged),
+	)
 }
 
 // bookmarksPreviewRevset widens MergedBookmarks(trunk) to also include the
@@ -1038,6 +1087,7 @@ func runTui(ctx context.Context, r jj.Runner, stdin io.Reader, stdout io.Writer)
 	opts := browse.Options{
 		Bookmarks: bookmarksBrowseSession,
 		Commits:   commitsBrowseSession,
+		Repo:      repoName(ctx, r),
 	}
 
 	result, err := browse.Run(ctx, jj.NewCachingRunner(r), cfg, opts, stdin, stdout)
@@ -1067,30 +1117,15 @@ func bookmarksBrowseSession(
 		staleAfter = *cfg.StaleAfter
 	}
 
-	merged, probablyMerged, stale, err := classifyBookmarks(
-		ctx,
-		r,
-		trunk,
-		cfg.Protected,
-		staleAfter,
-	)
+	found, err := classifyAllBookmarks(ctx, r, trunk, cfg.Protected, staleAfter)
 	if err != nil {
 		return browse.Session{}, err
 	}
 
 	return browse.Session{
-		Action: review.Action{
-			Verb:  verbDelete,
-			Past:  pastDeleted,
-			Apply: jj.BookmarkDelete,
-			CascadeAction: &review.Action{
-				Verb:  verbAbandon,
-				Past:  pastAbandoned,
-				Apply: jj.Abandon,
-			},
-		},
-		Items: bookmarkReviewItems(merged, probablyMerged, stale, trunk),
-		Fetch: newBookmarkContext(trunk),
+		Action: bookmarkAction(found.remote()),
+		Items:  found.items(trunk),
+		Fetch:  newBookmarkContext(trunk),
 	}, nil
 }
 
@@ -1114,6 +1149,17 @@ func commitsBrowseSession(
 	}, nil
 }
 
+// repoName is the workspace directory's name, or "" if jj can't tell — it
+// only labels the TUI heading, so failing to get it isn't worth an error.
+func repoName(ctx context.Context, r jj.Runner) string {
+	root, err := r.Run(ctx, "root")
+	if err != nil {
+		return ""
+	}
+
+	return filepath.Base(strings.TrimSpace(root))
+}
+
 // reviewCandidates launches the shared review TUI (see internal/review)
 // for items, applying action.Apply to whatever ends up marked. Used by
 // both `bookmarks review` and `commits review`.
@@ -1130,7 +1176,9 @@ func reviewCandidates(
 		return fmt.Errorf("checking review prerequisites: %w", err)
 	}
 
-	result, err := review.Run(ctx, r, items, action, fetch, stdin, stdout)
+	result, err := review.Run(
+		ctx, r, items, action, fetch, stdin, stdout, review.WithRepo(repoName(ctx, r)),
+	)
 	if err != nil {
 		return fmt.Errorf("review session: %w", err)
 	}
@@ -1156,6 +1204,7 @@ func printReviewResult(out io.Writer, result review.Result) {
 	}
 
 	fprintf(out, "%d item(s) processed.\n", len(result.Applied))
+	printRestoreHints(out, result.Applied)
 
 	for _, opID := range result.OpIDs {
 		fprintf(out, "Undo with: jj op revert %s\n", opID)

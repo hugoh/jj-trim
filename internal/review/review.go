@@ -128,14 +128,28 @@ func (m *model) AddHelp(bindings ...key.Binding) {
 	m.extraHelp = append(m.extraHelp, bindings...)
 }
 
+// Option adjusts a review model's presentation.
+type Option func(*model)
+
+// WithRepo names the repository in the heading.
+func WithRepo(name string) Option {
+	return func(m *model) { m.repo = name }
+}
+
 // NewModel builds the review Bubbletea model directly, without running it —
 // used by internal/browse to embed a review session inside a larger
 // composed model, and by this package's teatest-based tests. Production
 // code launching a standalone review session should use Run instead.
 func NewModel(
 	ctx context.Context, r jj.Runner, items []Item, action Action, fetch ContextFetcher,
+	opts ...Option,
 ) tea.Model {
-	return newModel(ctx, r, items, action, fetch)
+	m := newModel(ctx, r, items, action, fetch)
+	for _, opt := range opts {
+		opt(m)
+	}
+
+	return m
 }
 
 // NewModelWithResult is NewModel, seeded with an already-accumulated
@@ -147,10 +161,14 @@ func NewModel(
 // current at that point.
 func NewModelWithResult(
 	ctx context.Context, r jj.Runner, items []Item, action Action, fetch ContextFetcher,
-	initial Result,
+	initial Result, opts ...Option,
 ) tea.Model {
 	m := newModel(ctx, r, items, action, fetch)
 	m.result = initial
+
+	for _, opt := range opts {
+		opt(m)
+	}
 
 	return m
 }
@@ -162,9 +180,12 @@ func NewModelWithResult(
 // explicit "enter", never from a cancellation path.
 func Run(
 	ctx context.Context, r jj.Runner, items []Item, action Action, fetch ContextFetcher,
-	in io.Reader, out io.Writer,
+	in io.Reader, out io.Writer, opts ...Option,
 ) (Result, error) {
 	m := newModel(ctx, r, items, action, fetch)
+	for _, opt := range opts {
+		opt(m)
+	}
 
 	program := tea.NewProgram(m, tea.WithInput(in), tea.WithOutput(out), tea.WithContext(ctx))
 
