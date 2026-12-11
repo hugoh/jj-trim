@@ -69,6 +69,7 @@ func (m *model) overlayHelp() []key.Binding {
 			helpEntry("↑/↓ pgup/pgdn", "scroll the list"),
 			helpEntry("q", "cancel"),
 		}
+	case screenApplying:
 	case screenApplied:
 		screenKeys = m.appliedHelp()
 	}

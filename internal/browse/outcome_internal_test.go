@@ -147,7 +147,7 @@ func TestResultFromFinishedModel_ChildErrorKeepsResult(t *testing.T) {
 	) // apply: primary succeeds, cascade fails
 	m = asModel(t, next)
 	require.NotNil(t, cmd)
-	next, _ = m.Update(cmd())
+	next, _ = m.Update(appliedFrom(t, cmd))
 	m = asModel(t, next)
 
 	result, err := resultFromFinishedModel(m)

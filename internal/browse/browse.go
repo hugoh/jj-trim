@@ -56,6 +56,8 @@ type Builder func(ctx context.Context, r jj.Runner, cfg trimconfig.Config) (Sess
 type Options struct {
 	Bookmarks Builder
 	Commits   Builder
+	// Repo is the repository name shown in the heading.
+	Repo string
 }
 
 // NewModel builds the browse Bubbletea model directly, without running it —

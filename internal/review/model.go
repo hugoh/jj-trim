@@ -10,6 +10,7 @@ import (
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/list"
+	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -26,6 +27,9 @@ type screen int
 const (
 	screenList screen = iota
 	screenConfirm
+	// screenApplying shows activity while a batch runs, which can take a
+	// while (network, hooks), and accepts no input but ctrl+c.
+	screenApplying
 	// screenApplied shows a transient confirmation (or error) popup for
 	// the batch that was just applied — see handleApplied/handleAppliedKey.
 	// Dismissing it (any key) returns to screenList rather than quitting,
@@ -58,6 +62,7 @@ const pendingDot = "· "
 const (
 	keyEnter = "enter"
 	keyEsc   = "esc"
+	keyCtrlC = "ctrl+c"
 )
 
 // itemDelegate renders list rows. hasDarkBG is updated (via
@@ -119,6 +124,7 @@ type model struct {
 	runner jj.Runner
 	action Action
 	fetch  ContextFetcher
+	repo   string
 
 	items []reviewItem
 
@@ -135,6 +141,9 @@ type model struct {
 	opLog viewport.Model
 
 	confirm viewport.Model
+	spin    spinner.Model
+	// applying counts the items in the batch being applied.
+	applying int
 
 	keys      keyMap
 	help      help.Model
@@ -213,6 +222,7 @@ func newModel(
 	detail.SoftWrap = true
 
 	return &model{
+		spin:          spinner.New(spinner.WithSpinner(spinner.Dot)),
 		ctx:           ctx,
 		runner:        r,
 		action:        action,
@@ -274,6 +284,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleDetailFetched(msg)
 	case appliedMsg:
 		return m.handleApplied(msg)
+	case spinner.TickMsg:
+		return m.handleSpinnerTick(msg)
 	case opLogFetchedMsg:
 		return m.handleOpLogFetched(msg)
 	case tea.BackgroundColorMsg:
@@ -309,6 +321,8 @@ func (m *model) View() tea.View {
 		return tuistyle.AltScreenView(m.listView())
 	case screenConfirm:
 		return tuistyle.AltScreenView(m.confirmView())
+	case screenApplying:
+		return tuistyle.AltScreenView(m.applyingView())
 	case screenApplied:
 		return tuistyle.AltScreenView(m.appliedView())
 	default:
@@ -456,7 +470,7 @@ func reasonHeader(reason classify.Reason) string {
 
 func (m *model) handleQuitKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 	switch msg.String() {
-	case "ctrl+c":
+	case keyCtrlC:
 		return tea.Quit, true
 	case "q":
 		if m.quitBlocked() {
@@ -474,7 +488,7 @@ func (m *model) handleQuitKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 
 func (m *model) handleHelpKey(msg tea.KeyPressMsg) bool {
 	switch {
-	case m.showHelp && msg.String() != "ctrl+c":
+	case m.showHelp && msg.String() != keyCtrlC:
 		m.showHelp = false
 	case key.Matches(msg, m.keys.help):
 		m.showHelp = true
@@ -485,7 +499,35 @@ func (m *model) handleHelpKey(msg tea.KeyPressMsg) bool {
 	return true
 }
 
+func (m *model) handleSpinnerTick(msg spinner.TickMsg) (tea.Model, tea.Cmd) {
+	if m.screen != screenApplying {
+		return m, nil
+	}
+
+	var cmd tea.Cmd
+
+	m.spin, cmd = m.spin.Update(msg)
+
+	return m, cmd
+}
+
+func (m *model) applyingView() string {
+	st := tuistyle.New(m.hasDarkBG)
+
+	return tuistyle.FitLine(st.Header, m.width, fmt.Sprintf(
+		"%s Applying: %s %d item(s)…", m.spin.View(), m.action.Verb, m.applying,
+	))
+}
+
 func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.screen == screenApplying {
+		if msg.String() == keyCtrlC {
+			return m, tea.Quit
+		}
+
+		return m, nil
+	}
+
 	if m.handleHelpKey(msg) {
 		return m, nil
 	}
@@ -494,6 +536,10 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
+	return m.handleScreenKey(msg)
+}
+
+func (m *model) handleScreenKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch m.screen {
 	case screenList:
 		if m.handleDetailScrollKey(msg) {
@@ -507,6 +553,8 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleListNavigation(msg)
 	case screenConfirm:
 		return m.handleConfirmKey(msg)
+	case screenApplying:
+		return m, nil
 	case screenApplied:
 		return m.handleAppliedKey(msg)
 	default:
@@ -575,6 +623,7 @@ func (m *model) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
 		m.detail, cmd = m.detail.Update(msg)
 	case screenConfirm:
 		m.confirm, cmd = m.confirm.Update(msg)
+	case screenApplying:
 	case screenApplied:
 		m.opLog, cmd = m.opLog.Update(msg)
 	}
@@ -667,7 +716,10 @@ func (m *model) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		return m, m.applyCmd()
+		m.screen = screenApplying
+		m.applying = len(marked) + len(cascade)
+
+		return m, tea.Batch(m.applyCmd(), m.spin.Tick)
 	default:
 		var cmd tea.Cmd
 
@@ -1060,9 +1112,14 @@ func (m *model) listView() string {
 
 	var b strings.Builder
 
+	title := "jj-trim review"
+	if m.repo != "" {
+		title += " · " + m.repo
+	}
+
 	b.WriteString(tuistyle.FitLine(
 		st.Header, m.width,
-		"jj-trim review   [H/M/L] = confidence it's safe to delete: high/medium/low",
+		title+"   [H/M/L] = confidence it's safe to delete: high/medium/low",
 	))
 	b.WriteString("\n")
 	b.WriteString(m.list.View())

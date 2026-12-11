@@ -16,6 +16,13 @@ TUI — with jj's own `jj op revert` as the safety net.
   description appears verbatim in a trunk commit, catching the GitHub-style
   squash-merge case the ancestor check alone misses. Never auto-deleted; shown
   in preview and review only.
+- **Remote-only bookmarks** — bookmarks that exist only on a remote (shown as
+  `name@origin`) and are merged, or probably merged (their message appears in a
+  later trunk commit). `bookmarks apply` never touches them; delete them from
+  `bookmarks review` or the TUI, which pushes the deletion and prints the
+  command to restore each one (`jj op revert` doesn't change the remote).
+  `main`, `master`, `trunk`, names you have locally and `--protected` globs are
+  excluded.
 - **Stale bookmark detection** — old local-only bookmarks past a configurable
   age threshold (default 90 days). Heuristic, never auto-deleted.
 - **Anonymous fork discovery** — commits in `heads(mutable())` that aren't on

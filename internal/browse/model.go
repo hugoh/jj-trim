@@ -221,10 +221,13 @@ func (m *model) forwardToChild(msg tea.Msg) tea.Cmd {
 
 // handleSpinnerTick keeps the spinner animating only while screenLoading is
 // showing — dropping the tick once loading ends is what stops the
-// animation, since nothing re-issues it afterward.
+// animation, since nothing re-issues it afterward. Otherwise the tick may be
+// for the child's own spinner.
 func (m *model) handleSpinnerTick(msg spinner.TickMsg) (tea.Model, tea.Cmd) {
 	if m.screen != screenLoading {
-		return m, nil
+		cmd := m.forwardToChild(msg)
+
+		return m, cmd
 	}
 
 	var cmd tea.Cmd
@@ -251,6 +254,7 @@ func (m *model) handleSessionLoaded(msg sessionLoadedMsg) (tea.Model, tea.Cmd) {
 	m.session = msg.sess
 	m.child = review.NewModelWithResult(
 		m.ctx, m.runner, msg.sess.Items, msg.sess.Action, msg.sess.Fetch, m.pendingCarry,
+		review.WithRepo(m.opts.Repo),
 	)
 	m.pendingCarry = review.Result{}
 	m.screen = screenChild

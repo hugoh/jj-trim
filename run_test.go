@@ -327,6 +327,8 @@ func TestBookmarksBrowseSession_NoCandidates_EmptySessionNoError(t *testing.T) {
 		},
 	}
 
+	withNoRemoteBookmarks(fake, trunk)
+
 	sess, err := bookmarksBrowseSession(context.Background(), fake, trimconfig.Config{Trunk: trunk})
 	require.NoError(t, err)
 	assert.Empty(t, sess.Items)
@@ -1573,6 +1575,18 @@ func TestReviewCandidates_NonInteractive_FailsFast(t *testing.T) {
 	assert.Empty(t, fake.Calls, "must fail before issuing any jj calls")
 }
 
+func withNoRemoteBookmarks(fake *jj.Fake, trunk string) *jj.Fake {
+	fake.Stdout[jj.Key("bookmark", "list", "-T", `if(!remote, name ++ "\n")`)] = ""
+
+	for _, revset := range []string{
+		classify.MergedRemoteBookmarks(trunk), classify.UnmergedRemoteBookmarks(trunk),
+	} {
+		fake.Stdout[jj.Key("log", "-r", revset, "-T", classify.Template, "--no-graph")] = ""
+	}
+
+	return fake
+}
+
 func TestRunBookmarks(t *testing.T) {
 	t.Parallel()
 
@@ -1608,14 +1622,14 @@ func TestRunBookmarks(t *testing.T) {
 	previewRevset := bookmarksPreviewRevset(trunk, probablyMerged, stale)
 
 	newFixture := func() *jj.Fake {
-		return &jj.Fake{Stdout: map[string]string{
+		return withNoRemoteBookmarks(&jj.Fake{Stdout: map[string]string{
 			jj.Key("log", "-r", classify.MergedBookmarks(trunk), "-T", classify.Template, "--no-graph"): mergedJSON,
 			jj.Key(
 				"log", "-r", classify.UnmergedBookmarks(trunk), "-T", classify.Template, "--no-graph",
 			): probablyJSON + staleJSON,
 			jj.Key("log", "-r", "::("+trunk+")", "--no-graph", "-T", "description ++ \"\\n---\\n\""): trunkHistoryFixture,
 			jj.Key("log", "-r", previewRevset, "--no-pager", "--color=never"):                        "@ preview\n",
-		}}
+		}}, trunk)
 	}
 
 	t.Run("preview action summarizes without deleting", func(t *testing.T) {
@@ -1743,6 +1757,7 @@ func TestRunBookmarks(t *testing.T) {
 				"log", "-r", classify.MergedBookmarks(customTrunk), "--no-pager", "--color=never",
 			): noCandidatesOutput,
 		}}
+		withNoRemoteBookmarks(fake, customTrunk)
 		cmd := BookmarksCmd{Trunk: customTrunk, StaleAfter: &staleAfter}
 
 		var out strings.Builder
