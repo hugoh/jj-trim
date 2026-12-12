@@ -8,7 +8,6 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/exp/teatest/v2"
 	"github.com/hugoh/jj-trim/internal/browse"
 	"github.com/hugoh/jj-trim/internal/classify"
@@ -90,20 +89,20 @@ func testOptions(log *callLog) browse.Options {
 	}
 }
 
-func newTestModelWaitingFor(t *testing.T, opts browse.Options, wait string) *teatest.TestModel {
+func newTestModelWaitingFor(t *testing.T, opts browse.Options, wait string) *testModel {
 	t.Helper()
 
 	m := browse.NewModel(t.Context(), &jj.Fake{}, trimconfig.Config{}, opts)
-	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(100, 30))
+	tm := newProbedTestModel(t, m)
 
-	teatest.WaitFor(t, tm.Output(), func(bts []byte) bool {
+	waitFor(t, tm, func(bts []byte) bool {
 		return strings.Contains(string(bts), wait)
 	})
 
 	return tm
 }
 
-func newTestModel(t *testing.T, opts browse.Options) *teatest.TestModel {
+func newTestModel(t *testing.T, opts browse.Options) *testModel {
 	t.Helper()
 
 	return newTestModelWaitingFor(t, opts, "Bookmarks")
@@ -154,7 +153,7 @@ func TestBrowse_TabTogglesMode(t *testing.T) {
 	tm := newTestModel(t, testOptions(log))
 
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyTab})
-	teatest.WaitFor(t, tm.Output(), func(bts []byte) bool {
+	waitFor(t, tm, func(bts []byte) bool {
 		// "[Bookmarks]" (the active-tab marker), not plain "Bookmarks" — the
 		// tab bar always shows both mode labels, so the inactive one is
 		// already present in the very first (commits-mode) frame.
@@ -162,7 +161,7 @@ func TestBrowse_TabTogglesMode(t *testing.T) {
 	})
 
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyTab}) // back to commits
-	teatest.WaitFor(t, tm.Output(), func(bts []byte) bool {
+	waitFor(t, tm, func(bts []byte) bool {
 		// "[Commits]" (the active-tab marker) rather than plain "Commits",
 		// which is already present in the tab bar's inactive label while
 		// still in Bookmarks mode.
@@ -194,12 +193,12 @@ func TestBrowse_FiltersOverlay_StaleAfterPlaceholder_ShowsFullDefault(t *testing
 	// Bookmarks mode's filters form is the one with Trunk/Protected/Stale
 	// after fields — Commits mode's is a single bool toggle.
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyTab})
-	teatest.WaitFor(t, tm.Output(), func(bts []byte) bool {
+	waitFor(t, tm, func(bts []byte) bool {
 		return strings.Contains(string(bts), "[Bookmarks]")
 	})
 
 	tm.Send(tea.KeyPressMsg{Code: 'f'})
-	teatest.WaitFor(t, tm.Output(), func(bts []byte) bool {
+	waitFor(t, tm, func(bts []byte) bool {
 		out = string(bts)
 
 		return strings.Contains(out, "2160h")
@@ -240,12 +239,12 @@ func TestBrowse_FiltersOverlay_EditTrunkReclassifiesOnSave(t *testing.T) {
 	tm := newTestModel(t, opts)
 
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyTab}) // this test edits Trunk, a bookmarks-only field
-	teatest.WaitFor(t, tm.Output(), func(bts []byte) bool {
+	waitFor(t, tm, func(bts []byte) bool {
 		return strings.Contains(string(bts), "[Bookmarks]")
 	})
 
 	tm.Send(tea.KeyPressMsg{Code: 'f'})
-	teatest.WaitFor(t, tm.Output(), func(bts []byte) bool {
+	waitFor(t, tm, func(bts []byte) bool {
 		return strings.Contains(string(bts), "Filters")
 	})
 
@@ -254,8 +253,8 @@ func TestBrowse_FiltersOverlay_EditTrunkReclassifiesOnSave(t *testing.T) {
 	}
 
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyEnter}) // save, returns to browse screen
-	teatest.WaitFor(t, tm.Output(), func(bts []byte) bool {
-		return strings.Contains(string(bts), "Bookmarks")
+	waitFor(t, tm, func(bts []byte) bool {
+		return strings.Contains(string(bts), "[Bookmarks]")
 	})
 
 	tm.Send(tea.KeyPressMsg{Code: 'q'})
@@ -298,15 +297,15 @@ func TestBrowse_FiltersOverlay_CommitsToggle_SpaceKeyWorks(t *testing.T) {
 	tm := newTestModel(t, opts) // commits is the default starting mode
 
 	tm.Send(tea.KeyPressMsg{Code: 'f'})
-	teatest.WaitFor(t, tm.Output(), func(bts []byte) bool {
+	waitFor(t, tm, func(bts []byte) bool {
 		return strings.Contains(string(bts), "Filters")
 	})
 
 	tm.Send(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyEnter}) // save
-	teatest.WaitFor(t, tm.Output(), func(bts []byte) bool {
-		return strings.Contains(ansi.Strip(string(bts)), "Commits")
-	}, teatest.WithDuration(5*time.Second))
+	waitFor(t, tm, func(bts []byte) bool {
+		return strings.Contains(string(bts), "[Commits]")
+	})
 
 	tm.Send(tea.KeyPressMsg{Code: 'q'})
 	tm.WaitFinished(t, teatest.WithFinalTimeout(5*time.Second))
@@ -323,12 +322,12 @@ func TestBrowse_FiltersOverlay_InvalidStaleAfter_StaysOnScreenWithError(t *testi
 	// This test edits the Stale after field, which only exists in
 	// Bookmarks mode's filters form.
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyTab})
-	teatest.WaitFor(t, tm.Output(), func(bts []byte) bool {
+	waitFor(t, tm, func(bts []byte) bool {
 		return strings.Contains(string(bts), "[Bookmarks]")
 	})
 
 	tm.Send(tea.KeyPressMsg{Code: 'f'})
-	teatest.WaitFor(t, tm.Output(), func(bts []byte) bool {
+	waitFor(t, tm, func(bts []byte) bool {
 		return strings.Contains(string(bts), "Filters")
 	})
 
@@ -342,7 +341,7 @@ func TestBrowse_FiltersOverlay_InvalidStaleAfter_StaysOnScreenWithError(t *testi
 	buildsBefore := log.bookmarksBuilds
 
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyEnter}) // save attempt should fail to parse
-	teatest.WaitFor(t, tm.Output(), func(bts []byte) bool {
+	waitFor(t, tm, func(bts []byte) bool {
 		return strings.Contains(string(bts), "error:")
 	})
 
@@ -412,8 +411,8 @@ func TestBrowse_ShowsLoadingScreen_UntilBuilderReturns(t *testing.T) {
 
 	close(release)
 
-	teatest.WaitFor(t, tm.Output(), func(bts []byte) bool {
-		return strings.Contains(string(bts), "Commits")
+	waitFor(t, tm, func(bts []byte) bool {
+		return strings.Contains(string(bts), "[Commits]")
 	})
 
 	tm.Send(tea.KeyPressMsg{Code: 'q'})
@@ -458,14 +457,14 @@ func TestBrowse_ToggleMode_ShowsLoadingBetweenModes(t *testing.T) {
 
 	tm.Send(tea.KeyPressMsg{Code: tea.KeyTab})
 
-	teatest.WaitFor(t, tm.Output(), func(bts []byte) bool {
+	waitFor(t, tm, func(bts []byte) bool {
 		return strings.Contains(string(bts), "Loading bookmarks")
 	})
 
 	close(release)
 
-	teatest.WaitFor(t, tm.Output(), func(bts []byte) bool {
-		return strings.Contains(string(bts), "Bookmarks")
+	waitFor(t, tm, func(bts []byte) bool {
+		return strings.Contains(string(bts), "[Bookmarks]")
 	})
 
 	tm.Send(tea.KeyPressMsg{Code: 'q'})
