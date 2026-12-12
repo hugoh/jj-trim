@@ -1,12 +1,12 @@
 // DO NOT EDIT — managed by hugoh/go-tools via copier.
-amends "package://github.com/jdx/hk/releases/download/v2.10.0/hk@2.10.0#/Config.pkl"
-import "package://github.com/jdx/hk/releases/download/v2.10.0/hk@2.10.0#/Builtins.pkl"
-import "package://github.com/hugoh/hk-config/releases/download/v3.1.0/hk-config@3.1.0#/base.pkl" as Base
+amends "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Config.pkl"
+import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtins.pkl"
+import "package://github.com/hugoh/hk-config/releases/download/v3.3.0/hk-config@3.3.0#/base.pkl" as Base
 
 min_hk_version = Base.min_hk_version
 
-local linters = new Mapping<String, Step> {
-  ...Base.base
+// Amends Base.base rather than spreading it: hk rejects redefining a spread key
+local linters: Mapping<String, Step> = (Base.base) {
   ...Base.shell
   // go generate output can legitimately end without touching trailing
   // whitespace elsewhere in the file; base's check conflicts with that
