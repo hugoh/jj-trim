@@ -448,7 +448,7 @@ func (m *model) handleDetailFetched(msg detailFetchedMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		m.detailCache[msg.index] = header + "error fetching context: " + msg.err.Error()
 	} else {
-		m.detailCache[msg.index] = header + msg.content
+		m.detailCache[msg.index] = header + capDetail(msg.content)
 	}
 
 	if msg.index == m.list.Index() {
