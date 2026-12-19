@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -776,7 +777,8 @@ func (m *model) handleAppliedKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 func (m *model) dismissApplied() (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 
-	if len(m.lastBatch.result.Applied) > 0 {
+	var partial *PartialError
+	if len(m.lastBatch.result.Applied) > 0 || errors.As(m.lastBatch.err, &partial) {
 		cmd = m.pruneApplied()
 	}
 
@@ -912,6 +914,10 @@ func (m *model) runBatchInto(
 ) error {
 	opID, err := m.runBatch(action, ids)
 	if err != nil {
+		if partial, ok := errors.AsType[*PartialError](err); ok {
+			result.Applied = append(result.Applied, partiallyApplied(items, partial.Done)...)
+		}
+
 		return err
 	}
 
@@ -924,6 +930,40 @@ func (m *model) runBatchInto(
 	}
 
 	return nil
+}
+
+// partiallyApplied returns the candidates with a remote bookmark among done,
+// narrowed to those bookmarks.
+func partiallyApplied(items []reviewItem, done []string) []classify.Candidate {
+	var applied []classify.Candidate
+
+	for _, ri := range items {
+		c := ri.Candidate
+		c.RemoteBookmarks = slices.DeleteFunc(
+			slices.Clone(c.RemoteBookmarks),
+			func(ref classify.RemoteRef) bool { return !slices.Contains(done, ref.String()) },
+		)
+
+		if len(c.RemoteBookmarks) > 0 {
+			applied = append(applied, c)
+		}
+	}
+
+	return applied
+}
+
+// dropDone removes the ids in done from ri, reporting whether any are left.
+func dropDone(ri reviewItem, done []string) (reviewItem, bool) {
+	isDone := func(id string) bool { return slices.Contains(done, id) }
+
+	ri.IDs = slices.DeleteFunc(slices.Clone(ri.IDs), isDone)
+	ri.Legend.Bookmarks = slices.DeleteFunc(slices.Clone(ri.Legend.Bookmarks), isDone)
+	ri.Candidate.RemoteBookmarks = slices.DeleteFunc(
+		slices.Clone(ri.Candidate.RemoteBookmarks),
+		func(ref classify.RemoteRef) bool { return isDone(ref.String()) },
+	)
+
+	return ri, len(ri.IDs) > 0
 }
 
 // runBatch runs action.Apply on ids (a no-op returning "", nil if ids is
@@ -1074,8 +1114,17 @@ func (m *model) pruneApplied() tea.Cmd {
 	kept := make([]reviewItem, 0, len(m.items))
 	listItems := make([]list.Item, 0, len(m.items))
 
+	var partial *PartialError
+
+	isPartial := errors.As(m.lastBatch.err, &partial)
+
 	for _, ri := range m.items {
-		if applied[ri.Candidate.ChangeID] {
+		if isPartial {
+			var left bool
+			if ri, left = dropDone(ri, partial.Done); !left {
+				continue
+			}
+		} else if applied[ri.Candidate.ChangeID] {
 			continue
 		}
 

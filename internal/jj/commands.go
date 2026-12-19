@@ -224,6 +224,17 @@ func LocalBookmarkNames(ctx context.Context, r Runner) ([]string, error) {
 	return strings.Fields(out), nil
 }
 
+// RemoteBookmarkIDs returns every remote bookmark jj knows of, as name@remote.
+func RemoteBookmarkIDs(ctx context.Context, r Runner) ([]string, error) {
+	out, err := r.Run(ctx, cmdBookmark, "list", "--all-remotes",
+		"-T", `if(remote && present, name ++ "@" ++ remote ++ "\n")`)
+	if err != nil {
+		return nil, fmt.Errorf("jj bookmark list: %w", err)
+	}
+
+	return strings.Fields(out), nil
+}
+
 // RemoteBookmarksDelete deletes bookmarks on remote in a single push, so
 // pre-push hooks run at most once. jj can only push the deletion of a tracked
 // bookmark, so the untracked ones are tracked and deleted locally first; the

@@ -75,6 +75,19 @@ func (a Action) markKey() string {
 // plus descendants for commits; `jj show` for bookmarks).
 type ContextFetcher func(ctx context.Context, r jj.Runner, c classify.Candidate) (string, error)
 
+// PartialError is what an Action.Apply returns when it failed after applying
+// some of the ids, so that those are still reported.
+type PartialError struct {
+	Done []string
+	Err  error
+}
+
+func (e *PartialError) Error() string {
+	return fmt.Sprintf("%v\nDone before the failure: %s", e.Err, strings.Join(e.Done, ", "))
+}
+
+func (e *PartialError) Unwrap() error { return e.Err }
+
 // Result is the outcome of a review session. A bookmarks-review session
 // with both Action- and CascadeAction-marked items produces two
 // independent batch operations (ref delete, then abandon), hence up to two

@@ -175,7 +175,7 @@ func bookmarkDeleter(
 		}
 	}
 
-	return func(ctx context.Context, r jj.Runner, ids []string) error {
+	apply := func(ctx context.Context, r jj.Runner, ids []string) error {
 		var local []string
 
 		untracked := map[string][]string{}
@@ -210,6 +210,37 @@ func bookmarkDeleter(
 
 		return jj.BookmarkDelete(ctx, r, local)
 	}
+
+	return func(ctx context.Context, r jj.Runner, ids []string) error {
+		if err := apply(ctx, r, ids); err != nil {
+			return partialDeletion(ctx, r, refs, ids, err)
+		}
+
+		return nil
+	}
+}
+
+// partialDeletion adds to err which of the remote ids are gone despite it, as a
+// push can delete some bookmarks and reject others.
+func partialDeletion(
+	ctx context.Context, r jj.Runner,
+	refs map[string]classify.RemoteRef, ids []string, err error,
+) error {
+	left, listErr := jj.RemoteBookmarkIDs(context.WithoutCancel(ctx), r)
+	if listErr != nil {
+		return fmt.Errorf("%w (checking what was deleted also failed: %w)", err, listErr)
+	}
+
+	done := slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
+		_, isRemote := refs[id]
+
+		return !isRemote || slices.Contains(left, id)
+	})
+	if len(done) == 0 {
+		return err
+	}
+
+	return &review.PartialError{Done: done, Err: err}
 }
 
 // restoreCommands returns the jj arguments that re-push each remote bookmark
