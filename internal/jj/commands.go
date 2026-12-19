@@ -213,9 +213,10 @@ func OpShow(ctx context.Context, r Runner, opID string) (string, error) {
 	return out, nil
 }
 
-// LocalBookmarkNames returns the names of all local bookmarks.
+// LocalBookmarkNames returns the names of all local bookmarks, leaving out
+// deleted ones whose deletion is still to be pushed.
 func LocalBookmarkNames(ctx context.Context, r Runner) ([]string, error) {
-	out, err := r.Run(ctx, cmdBookmark, "list", "-T", `if(!remote, name ++ "\n")`)
+	out, err := r.Run(ctx, cmdBookmark, "list", "-T", `if(!remote && present, name ++ "\n")`)
 	if err != nil {
 		return nil, fmt.Errorf("jj bookmark list: %w", err)
 	}
@@ -223,38 +224,55 @@ func LocalBookmarkNames(ctx context.Context, r Runner) ([]string, error) {
 	return strings.Fields(out), nil
 }
 
-// RemoteBookmarksDelete deletes untracked bookmarks on remote in a single
-// push, so pre-push hooks run at most once. jj can only push the deletion of
-// a tracked bookmark, so they are tracked and deleted locally first. If a step
-// fails, whatever wasn't deleted is untracked again, which leaves no pending
-// deletion behind. This deliberately avoids `jj op restore`, which would also
-// rewind anything else that ran in the repo meanwhile.
-func RemoteBookmarksDelete(ctx context.Context, r Runner, remote string, names []string) error {
-	exact := make([]string, 0, len(names))
-	push := make([]string, 0, 4+2*len(names)) //nolint:mnd // 4 fixed args, 2 per name
+// RemoteBookmarksDelete deletes bookmarks on remote in a single push, so
+// pre-push hooks run at most once. jj can only push the deletion of a tracked
+// bookmark, so the untracked ones are tracked and deleted locally first; the
+// pending ones are already in that state. If a step fails, whatever wasn't
+// deleted is untracked again, which leaves no new pending deletion behind.
+// This deliberately avoids `jj op restore`, which would also rewind anything
+// else that ran in the repo meanwhile.
+func RemoteBookmarksDelete(
+	ctx context.Context, r Runner, remote string, untracked, pending []string,
+) error {
+	exact := make([]string, 0, len(untracked))
+	push := make([]string, 0, 4+2*(len(untracked)+len(pending))) //nolint:mnd // 4 fixed, 2 per name
 	push = append(push, "git", "push", "--remote", remote)
 
-	for _, name := range names {
+	for _, name := range untracked {
 		term := ExactRevsetTerm(name)
 		exact = append(exact, term)
 		push = append(push, "--bookmark", term)
 	}
 
+	for _, name := range pending {
+		push = append(push, "--bookmark", ExactRevsetTerm(name))
+	}
+
 	onRemote := []string{"--remote", ExactRevsetTerm(remote)}
 
-	for _, args := range [][]string{
-		slices.Concat([]string{cmdBookmark, "track"}, exact, onRemote),
-		slices.Concat([]string{cmdBookmark, "delete"}, exact),
-		push,
-	} {
+	steps := [][]string{push}
+	if len(exact) > 0 {
+		steps = [][]string{
+			slices.Concat([]string{cmdBookmark, "track"}, exact, onRemote),
+			slices.Concat([]string{cmdBookmark, "delete"}, exact),
+			push,
+		}
+	}
+
+	for _, args := range steps {
 		if _, err := r.Run(ctx, args...); err != nil {
-			untrack := slices.Concat([]string{cmdBookmark, "untrack"}, exact, onRemote)
-			if _, untrackErr := r.Run(context.WithoutCancel(ctx), untrack...); untrackErr != nil {
-				return fmt.Errorf("jj %s %s: %w (cleaning up also failed: %w)",
-					args[0], args[1], err, untrackErr)
+			err = fmt.Errorf("jj %s %s: %w", args[0], args[1], err)
+
+			if len(exact) == 0 {
+				return err
 			}
 
-			return fmt.Errorf("jj %s %s: %w", args[0], args[1], err)
+			untrack := slices.Concat([]string{cmdBookmark, "untrack"}, exact, onRemote)
+			if _, untrackErr := r.Run(context.WithoutCancel(ctx), untrack...); untrackErr != nil {
+				return fmt.Errorf("%w (cleaning up also failed: %w)", err, untrackErr)
+			}
+
+			return err
 		}
 	}
 

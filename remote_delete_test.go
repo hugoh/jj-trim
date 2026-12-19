@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hugoh/jj-trim/internal/jj"
@@ -35,7 +36,7 @@ func TestRemoteBookmarkDeletion(t *testing.T) {
 				branchMain,
 				branchOpen,
 				"reused",
-				"squashed",
+				branchSquashed,
 				branchTip,
 			},
 		},
@@ -78,6 +79,57 @@ func TestRemoteBookmarkDeletion(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, []string{"push"}, lines(string(pushes)))
 			}
+		})
+	}
+}
+
+func TestRemoteBookmarks_PendingDeletion(t *testing.T) {
+	tests := []struct {
+		name     string
+		reject   bool
+		wantLeft []string
+	}{
+		{
+			name:     "listed and pushed",
+			wantLeft: []string{branchMain, branchOpen, branchReused, branchSquashed, branchTip},
+		},
+		{
+			name:   "rejected push keeps the deletion pending",
+			reject: true,
+			wantLeft: []string{
+				branchDone, branchMain, branchOpen, branchReused, branchSquashed, branchTip,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, remote := repoWithRemoteOnlyBookmarks(t)
+			ctx := context.Background()
+			r := jj.ExecRunner{Repository: dir}
+
+			mustRun(t, dir, "jj", "bookmark", "track", branchDone, "--remote", "origin")
+			mustRun(t, dir, "jj", "bookmark", "delete", branchDone)
+
+			merged, _, err := remoteBookmarks(ctx, r, defaultTrunkRevset, nil)
+			require.NoError(t, err)
+			require.ElementsMatch(t, []string{remoteDone, remoteTip}, remoteIDs(merged))
+
+			if tt.reject {
+				//nolint:gosec // a hook has to be executable
+				require.NoError(t, os.WriteFile(
+					filepath.Join(remote, "hooks", "pre-receive"),
+					[]byte("#!/bin/sh\nexit 1\n"), 0o700,
+				))
+			}
+
+			err = bookmarkDeleter(merged)(ctx, r, []string{remoteDone})
+
+			require.Equal(t, tt.reject, err != nil, "error: %v", err)
+			require.ElementsMatch(t, tt.wantLeft, lines(remoteBranches(t, remote)))
+			require.Equal(t, tt.reject, strings.Contains(
+				mustRun(t, dir, "jj", "bookmark", "list", "--all-remotes"), "(deleted)",
+			))
 		})
 	}
 }

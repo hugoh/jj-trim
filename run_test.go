@@ -1576,7 +1576,7 @@ func TestReviewCandidates_NonInteractive_FailsFast(t *testing.T) {
 }
 
 func withNoRemoteBookmarks(fake *jj.Fake, trunk string) *jj.Fake {
-	fake.Stdout[jj.Key("bookmark", "list", "-T", `if(!remote, name ++ "\n")`)] = ""
+	fake.Stdout[jj.Key("bookmark", "list", "-T", `if(!remote && present, name ++ "\n")`)] = ""
 
 	for _, revset := range []string{
 		classify.MergedRemoteBookmarks(trunk), classify.UnmergedRemoteBookmarks(trunk),

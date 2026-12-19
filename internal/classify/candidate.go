@@ -25,8 +25,9 @@ const templateFields = `"{\"change_id\":" ++ json(self.change_id()) ++ ` +
 	`",\"has_tracked_remote\":" ++ json(self.local_bookmarks().filter(|b| b.tracked()).len() > 0) ++ ` +
 	`",\"commit_id\":" ++ json(self.commit_id()) ++ ` +
 	`",\"remote_bookmarks\":[" ++ self.remote_bookmarks()` +
-	`.filter(|b| !b.tracked() && b.remote() != "git")` +
-	`.map(|b| "{\"name\":" ++ json(b.name()) ++ ",\"remote\":" ++ json(b.remote()) ++ "}")` +
+	`.filter(|b| (!b.tracked() || !b.tracking_present()) && b.remote() != "git")` +
+	`.map(|b| "{\"name\":" ++ json(b.name()) ++ ",\"remote\":" ++ json(b.remote()) ++ ` +
+	`",\"tracked\":" ++ json(b.tracked()) ++ "}")` +
 	`.join(",") ++ "]"`
 
 // Template is the -T template passed to `jj log`/`jj show` to get one JSON
@@ -55,10 +56,12 @@ type shortestIDPrefix struct {
 	Rest   string `json:"rest"`
 }
 
-// RemoteRef is a bookmark on a remote that has no local counterpart.
+// RemoteRef is a bookmark on a remote that has no local counterpart. Tracked
+// means its local bookmark was deleted and the deletion is not pushed yet.
 type RemoteRef struct {
-	Name   string `json:"name"`
-	Remote string `json:"remote"`
+	Name    string `json:"name"`
+	Remote  string `json:"remote"`
+	Tracked bool   `json:"tracked"`
 }
 
 // String renders r the way jj spells it: name@remote.

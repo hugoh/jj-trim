@@ -17,7 +17,8 @@ TUI — with jj's own `jj op revert` as the safety net.
   squash-merge case the ancestor check alone misses. Never auto-deleted; shown
   in preview and review only.
 - **Remote-only bookmarks** — bookmarks that exist only on a remote (shown as
-  `name@origin`) and are merged, or probably merged (their message appears in a
+  `name@origin`, including ones you deleted locally
+  but never pushed) and are merged, or probably merged (their message appears in a
   later trunk commit). `bookmarks apply` never touches them; delete them from
   `bookmarks review` or the TUI, which pushes the deletion and prints the
   command to restore each one (`jj op revert` doesn't change the remote).

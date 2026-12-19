@@ -20,6 +20,10 @@ const (
 	branchTip    = "tip"
 	branchOpen   = "open"
 	branchReused = "reused"
+
+	branchSquashed = "squashed"
+	remoteDone     = "done@origin"
+	remoteTip      = "tip@origin"
 )
 
 func mustRun(t *testing.T, dir, name string, args ...string) string {
@@ -37,7 +41,7 @@ func mustRun(t *testing.T, dir, name string, args ...string) string {
 
 // repoWithRemoteOnlyBookmarks returns a repo and its bare remote, holding
 // remote-only branches: "done" (ancestor of trunk), "tip" (on trunk's
-// commit), "squashed" (message found in a later trunk commit), "reused" (message
+// commit), branchSquashed (message found in a later trunk commit), "reused" (message
 // found only in an older one) and "open" (unmerged), plus
 // "main", which is also local.
 func repoWithRemoteOnlyBookmarks(t *testing.T) (string, string) {
@@ -67,7 +71,7 @@ func repoWithRemoteOnlyBookmarks(t *testing.T) (string, string) {
 	commitAt(1, "describe", "-m", "first")
 	jjRun("bookmark", "create", "done", "-r", "@")
 	commitAt(2, "new", "-m", "second")
-	jjRun("bookmark", "create", "squashed", "-r", "@")
+	jjRun("bookmark", "create", branchSquashed, "-r", "@")
 	commitAt(3, "new", "done", "-m", "second")
 	jjRun("bookmark", "create", "main", "tip", "-r", "@")
 	commitAt(4, "new", "done", "-m", "first")
@@ -76,8 +80,8 @@ func repoWithRemoteOnlyBookmarks(t *testing.T) (string, string) {
 	jjRun("bookmark", "create", "open", "-r", "@")
 	jjRun("config", "set", "--repo", `revset-aliases."trunk()"`, "main")
 	jjRun("git", "push", "--remote", "origin", "-b", "done", "-b", "main",
-		"-b", "tip", "-b", "squashed", "-b", "open", "-b", "reused")
-	jjRun("bookmark", "forget", "done", "tip", "squashed", "open", "reused")
+		"-b", "tip", "-b", branchSquashed, "-b", "open", "-b", "reused")
+	jjRun("bookmark", "forget", "done", "tip", branchSquashed, "open", "reused")
 	jjRun("new", "main")
 
 	return dir, remote
@@ -109,13 +113,13 @@ func TestRemoteBookmarks_Classification(t *testing.T) {
 	}{
 		{
 			name:     "merged and probably merged, never open, reused or main",
-			merged:   []string{"done@origin", "tip@origin"},
+			merged:   []string{remoteDone, remoteTip},
 			probably: []string{"squashed@origin"},
 		},
 		{
 			name:      "protected globs",
 			protected: []string{branchDone, "squash*"},
-			merged:    []string{"tip@origin"},
+			merged:    []string{remoteTip},
 		},
 	}
 
@@ -168,7 +172,7 @@ func TestRemoteBookmarks_DeleteAndRestore(t *testing.T) {
 			branchMain,
 			branchOpen,
 			branchReused,
-			"squashed",
+			branchSquashed,
 			branchTip,
 		},
 		lines(remoteBranches(t, remote)),
@@ -184,7 +188,7 @@ func TestRemoteBookmarks_ApplyLeavesRemoteAlone(t *testing.T) {
 	code := Run("test", []string{"-R", dir, "bookmarks", "apply"}, nil, &stdout, &stderr)
 
 	require.Equal(t, exitOK, code, stderr.String())
-	require.Contains(t, stdout.String(), "done@origin")
+	require.Contains(t, stdout.String(), remoteDone)
 	require.Len(t, lines(remoteBranches(t, remote)), 6)
 }
 
