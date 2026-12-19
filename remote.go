@@ -15,7 +15,8 @@ import (
 	"github.com/hugoh/jj-trim/internal/review"
 )
 
-// remoteBookmarks classifies bookmarks that only exist on a remote into
+// remoteBookmarks classifies bookmarks that only exist on a remote, including
+// those whose local deletion was never pushed, into
 // merged (ancestor of trunk, trunk's own commit included) and probably
 // merged. There is no stale bucket: an old unmerged branch on a server may
 // well be someone else's work.
@@ -174,27 +175,72 @@ func bookmarkDeleter(
 		}
 	}
 
-	return func(ctx context.Context, r jj.Runner, ids []string) error {
+	apply := func(ctx context.Context, r jj.Runner, ids []string) error {
 		var local []string
 
-		byRemote := map[string][]string{}
+		untracked := map[string][]string{}
+		pending := map[string][]string{}
+		remotes := map[string]bool{}
 
 		for _, id := range ids {
 			if ref, ok := refs[id]; ok {
-				byRemote[ref.Remote] = append(byRemote[ref.Remote], ref.Name)
+				remotes[ref.Remote] = true
+
+				if ref.Tracked {
+					pending[ref.Remote] = append(pending[ref.Remote], ref.Name)
+				} else {
+					untracked[ref.Remote] = append(untracked[ref.Remote], ref.Name)
+				}
 			} else {
 				local = append(local, id)
 			}
 		}
 
-		for _, name := range slices.Sorted(maps.Keys(byRemote)) {
-			if err := jj.RemoteBookmarksDelete(ctx, r, name, byRemote[name]); err != nil {
+		for _, name := range slices.Sorted(maps.Keys(remotes)) {
+			if err := jj.RemoteBookmarksDelete(
+				ctx,
+				r,
+				name,
+				untracked[name],
+				pending[name],
+			); err != nil {
 				return fmt.Errorf("deleting bookmarks on %s: %w", name, err)
 			}
 		}
 
 		return jj.BookmarkDelete(ctx, r, local)
 	}
+
+	return func(ctx context.Context, r jj.Runner, ids []string) error {
+		if err := apply(ctx, r, ids); err != nil {
+			return partialDeletion(ctx, r, refs, ids, err)
+		}
+
+		return nil
+	}
+}
+
+// partialDeletion adds to err which of the remote ids are gone despite it, as a
+// push can delete some bookmarks and reject others.
+func partialDeletion(
+	ctx context.Context, r jj.Runner,
+	refs map[string]classify.RemoteRef, ids []string, err error,
+) error {
+	left, listErr := jj.RemoteBookmarkIDs(context.WithoutCancel(ctx), r)
+	if listErr != nil {
+		return fmt.Errorf("%w (checking what was deleted also failed: %w)", err, listErr)
+	}
+
+	done := slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
+		_, isRemote := refs[id]
+
+		return !isRemote || slices.Contains(left, id)
+	})
+	if len(done) == 0 {
+		return err
+	}
+
+	return &review.PartialError{Done: done, Err: err}
 }
 
 // restoreCommands returns the jj arguments that re-push each remote bookmark

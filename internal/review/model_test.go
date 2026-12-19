@@ -25,6 +25,7 @@ const (
 	verbDelete    = "delete"
 	verbAbandon   = "abandon"
 	pastAbandoned = "abandoned"
+	pastDeleted   = "deleted"
 	chainW        = "chain-w"
 	chainA        = "chain-a"
 	bookmarkVerb  = "bookmark"
@@ -109,7 +110,7 @@ func cascadeAppliedFake() *jj.Fake {
 func deleteAction(t *testing.T) review.Action {
 	t.Helper()
 
-	return review.Action{Verb: verbDelete, Past: "deleted", Apply: jj.BookmarkDelete}
+	return review.Action{Verb: verbDelete, Past: pastDeleted, Apply: jj.BookmarkDelete}
 }
 
 // deleteWithCascadeAction adds an "abandon" CascadeAction (markKey "a") on

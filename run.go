@@ -1091,11 +1091,9 @@ func runTui(ctx context.Context, r jj.Runner, stdin io.Reader, stdout io.Writer)
 	}
 
 	result, err := browse.Run(ctx, jj.NewCachingRunner(r), cfg, opts, stdin, stdout)
-	if err != nil {
+	if err := reportReview(stdout, result, err); err != nil {
 		return fmt.Errorf("tui session: %w", err)
 	}
-
-	printReviewResult(stdout, result)
 
 	return nil
 }
@@ -1179,13 +1177,21 @@ func reviewCandidates(
 	result, err := review.Run(
 		ctx, r, items, action, fetch, stdin, stdout, review.WithRepo(repoName(ctx, r)),
 	)
-	if err != nil {
+	if err := reportReview(stdout, result, err); err != nil {
 		return fmt.Errorf("review session: %w", err)
 	}
 
-	printReviewResult(stdout, result)
-
 	return nil
+}
+
+// reportReview prints what a session did, even one ending in err: whatever was
+// already done needs its undo and restore commands. It returns err.
+func reportReview(out io.Writer, result review.Result, err error) error {
+	if err == nil || len(result.Applied) > 0 || len(result.OpIDs) > 0 {
+		printReviewResult(out, result)
+	}
+
+	return err
 }
 
 // printReviewResult reports what a review session did. A bookmarks-review
@@ -1197,7 +1203,7 @@ func reviewCandidates(
 // the single most recent operation) reverts specifically that operation
 // regardless of what else has happened since.
 func printReviewResult(out io.Writer, result review.Result) {
-	if len(result.OpIDs) == 0 {
+	if len(result.OpIDs) == 0 && len(result.Applied) == 0 {
 		fprintf(out, "Nothing done.\n")
 
 		return

@@ -31,7 +31,7 @@ func TestHeadingShowsRepoName(t *testing.T) {
 
 			m := review.NewModel(
 				t.Context(), &jj.Fake{}, nil,
-				review.Action{Verb: "delete", Past: "deleted"}, nil, tt.opts...,
+				review.Action{Verb: "delete", Past: pastDeleted}, nil, tt.opts...,
 			)
 			m, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 
