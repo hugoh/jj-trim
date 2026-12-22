@@ -14,8 +14,7 @@ import (
 // is negative.
 var errNegativeStaleAfter = errors.New("--stale-after must not be negative")
 
-// CLI is jj-trim's flag surface. See DESIGN.md's "CLI surface (sketch)"
-// section — this struct is the literal implementation of that sketch.
+// CLI is jj-trim's flag surface.
 type CLI struct {
 	Repository string `help:"Path to repository to operate on (default: current directory)" short:"R"`
 	Fetch      bool   `help:"Run jj git fetch first"`
@@ -44,8 +43,8 @@ type CLI struct {
 // gathered interactively (internal/browse's settings overlay) instead.
 type TuiCmd struct{}
 
-// BookmarksCmd cleans up bookmarks already merged into trunk (DESIGN.md's
-// Part 1). Preview/Apply/Review are subcommands, not flags, so the three
+// BookmarksCmd cleans up bookmarks already merged into trunk.
+// Preview/Apply/Review are subcommands, not flags, so the three
 // modes are mutually exclusive by construction rather than by convention —
 // an earlier draft used `--apply`/`--review` bools, which nothing stopped
 // from both being set at once. Preview is `default:"1"` so a bare
@@ -77,8 +76,8 @@ func (c *BookmarksCmd) Validate() error {
 	return nil
 }
 
-// CommitsCmd cleans up anonymous commit forks that aren't on any bookmark
-// (DESIGN.md's Part 2). See BookmarksCmd's doc comment for why Preview/
+// CommitsCmd cleans up anonymous commit forks that aren't on any bookmark.
+// See BookmarksCmd's doc comment for why Preview/
 // Review are subcommands rather than flags.
 type CommitsCmd struct {
 	NoDescriptionOnly bool `help:"Within commits, restrict to description(\"\")"`

@@ -7,8 +7,10 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// TestMergedBookmarks_ExcludesTrunkItself is the first table-driven case
-// DESIGN.md's correctness note calls for: jj's `::x` revset includes x
+const testChangeID = "abc"
+
+// TestMergedBookmarks_ExcludesTrunkItself guards an exclusion that
+// matters: jj's `::x` revset includes x
 // itself, so a bookmark sitting exactly on trunk must not be classified
 // merged. This test only checks the revset string is built with the
 // exclusion; internal/jj's integration tests exercise it against a real
@@ -37,20 +39,25 @@ func TestUnmergedBookmarks(t *testing.T) {
 func TestAnonymousForks(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, "heads(mutable()) ~ bookmarks() ~ @", classify.AnonymousForks())
+	assert.Equal(t, "heads(mutable()) ~ bookmarks() ~ working_copies()", classify.AnonymousForks())
 }
 
 func TestAnonymousForksNoDescription(t *testing.T) {
 	t.Parallel()
 
 	got := classify.AnonymousForksNoDescription()
-	assert.Equal(t, `(heads(mutable()) ~ bookmarks() ~ @) & description("")`, got)
+	assert.Equal(t, `(heads(mutable()) ~ bookmarks() ~ working_copies()) & description("")`, got)
 }
 
 func TestKeptHistory(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, "(::@ | bookmarks()) ~ root()", classify.KeptHistory())
+	assert.Equal(
+		t,
+		"((::working_copies() | bookmarks()) ~ root()) & "+
+			"children(parents(heads(mutable()) ~ bookmarks() ~ working_copies()))",
+		classify.KeptHistory(),
+	)
 }
 
 func TestChangeIDRevset(t *testing.T) {
@@ -62,7 +69,7 @@ func TestChangeIDRevset(t *testing.T) {
 func TestDescendantsRevset_WrapsChangeID(t *testing.T) {
 	t.Parallel()
 
-	got := classify.DescendantsRevset("abc")
+	got := classify.DescendantsRevset(classify.Candidate{ChangeID: testChangeID})
 	assert.Equal(t, "descendants(change_id(abc)) & mutable() ~ change_id(abc)", got)
 }
 
@@ -73,21 +80,21 @@ func TestKeepRevset(t *testing.T) {
 		name       string
 		trunk      string
 		bookmarks  string
-		extraRoots []string
+		extraRoots []classify.Candidate
 		want       string
 	}{
 		{
 			name:      "no extra roots",
 			trunk:     "trunk()",
 			bookmarks: "bookmarks()",
-			want:      "::(trunk()) | ::(bookmarks()) | ::@",
+			want:      "::(trunk()) | ::(bookmarks()) | ::working_copies()",
 		},
 		{
 			name:       "with extra roots",
 			trunk:      "trunk()",
 			bookmarks:  "bookmarks()",
-			extraRoots: []string{"abc", "def"},
-			want:       "::(trunk()) | ::(bookmarks()) | ::@ | ::(change_id(abc)) | ::(change_id(def))",
+			extraRoots: []classify.Candidate{{ChangeID: testChangeID}, {ChangeID: "def"}},
+			want:       "::(trunk()) | ::(bookmarks()) | ::working_copies() | ::(change_id(abc)) | ::(change_id(def))",
 		},
 	}
 
@@ -104,6 +111,13 @@ func TestKeepRevset(t *testing.T) {
 func TestPrivateChainRevset(t *testing.T) {
 	t.Parallel()
 
-	got := classify.PrivateChainRevset("abc", "::(trunk()) | ::(bookmarks()) | ::@")
-	assert.Equal(t, "::(change_id(abc)) ~ (::(trunk()) | ::(bookmarks()) | ::@)", got)
+	got := classify.PrivateChainRevset(
+		classify.Candidate{ChangeID: testChangeID},
+		"::(trunk()) | ::(bookmarks()) | ::working_copies()",
+	)
+	assert.Equal(
+		t,
+		"::(change_id(abc)) ~ (::(trunk()) | ::(bookmarks()) | ::working_copies())",
+		got,
+	)
 }

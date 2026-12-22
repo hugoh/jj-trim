@@ -64,7 +64,25 @@ const (
 	keyEnter = "enter"
 	keyEsc   = "esc"
 	keyCtrlC = "ctrl+c"
+	// keyQuit is how the discard warning names q and esc.
+	keyQuit = "q/esc"
 )
+
+// errInterrupted is a session's outcome when the user quit without waiting
+// for a batch to stop.
+var errInterrupted = errors.New(
+	"interrupted while applying: check `jj op log` for what was done",
+)
+
+// detailCache holds fetched detail-pane texts by item index. It's replaced
+// when indexes change, so a fetch started for an earlier one is recognized.
+type detailCache struct {
+	byIndex map[int]string
+}
+
+func newDetailCache(size int) *detailCache {
+	return &detailCache{byIndex: make(map[int]string, size)}
+}
 
 // itemDelegate renders list rows. hasDarkBG is updated (via
 // list.Model.SetDelegate) whenever the model learns the terminal's actual
@@ -131,7 +149,7 @@ type model struct {
 
 	list        list.Model
 	detail      viewport.Model
-	detailCache map[int]string
+	detailCache *detailCache
 
 	// opLog is screenApplied's scrollable pager, showing `jj op show` for
 	// each op id the last batch produced — what the batch actually did,
@@ -143,14 +161,19 @@ type model struct {
 
 	confirm viewport.Model
 	spin    spinner.Model
-	// applying counts the items in the batch being applied.
-	applying int
+	// applying counts the items in the batch being applied, cancelApply
+	// stops it, and canceling is set once the user asked for that.
+	applying    int
+	cancelApply context.CancelFunc
+	canceling   bool
 
-	keys      keyMap
-	help      help.Model
-	quitArmed bool
-	showHelp  bool
-	extraHelp []key.Binding
+	keys keyMap
+	help help.Model
+	// discardKey is the key that was refused because items are marked, and
+	// that discards the marks if pressed again right away.
+	discardKey string
+	showHelp   bool
+	extraHelp  []key.Binding
 
 	screen        screen
 	width, height int
@@ -231,7 +254,7 @@ func newModel(
 		items:         reviewItems,
 		list:          l,
 		detail:        detail,
-		detailCache:   make(map[int]string, len(items)),
+		detailCache:   newDetailCache(len(items)),
 		opLog:         viewport.New(),
 		confirm:       newConfirmViewport(),
 		keys:          newKeyMap(action),
@@ -338,8 +361,12 @@ func (m *model) View() tea.View {
 // means there's exactly one place ("is the error popup still up?") that
 // decides whether an error belongs to the session's outcome.
 func (m *model) pendingError() error {
-	if m.screen == screenApplied {
+	switch m.screen {
+	case screenApplied:
 		return m.lastBatch.err
+	case screenApplying:
+		return errInterrupted
+	case screenList, screenConfirm:
 	}
 
 	return nil
@@ -363,6 +390,9 @@ func (m *model) handleBackgroundColor(msg tea.BackgroundColorMsg) (tea.Model, te
 // detailFetchedMsg carries the ContextFetcher result for one item back to
 // Update.
 type detailFetchedMsg struct {
+	// cache is the model's cache when the fetch started: index means nothing
+	// in another one, including that of the model for browse's other mode.
+	cache   *detailCache
 	index   int
 	content string
 	err     error
@@ -373,16 +403,17 @@ func (m *model) fetchDetailCmd(index int) tea.Cmd {
 		return nil
 	}
 
-	if _, cached := m.detailCache[index]; cached {
+	if _, cached := m.detailCache.byIndex[index]; cached {
 		return nil
 	}
 
 	candidate := m.items[index].Candidate
+	cache := m.detailCache
 
 	return func() tea.Msg {
 		content, err := m.fetch(m.ctx, m.runner, candidate)
 
-		return detailFetchedMsg{index: index, content: content, err: err}
+		return detailFetchedMsg{cache: cache, index: index, content: content, err: err}
 	}
 }
 
@@ -440,20 +471,20 @@ func (m *model) handleWindowSize(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) handleDetailFetched(msg detailFetchedMsg) (tea.Model, tea.Cmd) {
-	if msg.index < 0 || msg.index >= len(m.items) {
+	if msg.cache != m.detailCache || msg.index < 0 || msg.index >= len(m.items) {
 		return m, nil
 	}
 
 	header := reasonHeader(m.items[msg.index].Legend.Reason)
 
 	if msg.err != nil {
-		m.detailCache[msg.index] = header + "error fetching context: " + msg.err.Error()
+		m.detailCache.byIndex[msg.index] = header + "error fetching context: " + msg.err.Error()
 	} else {
-		m.detailCache[msg.index] = header + capDetail(msg.content)
+		m.detailCache.byIndex[msg.index] = header + capDetail(msg.content)
 	}
 
 	if msg.index == m.list.Index() {
-		m.detail.SetContent(m.detailCache[msg.index])
+		m.detail.SetContent(m.detailCache.byIndex[msg.index])
 	}
 
 	return m, nil
@@ -481,7 +512,7 @@ func (m *model) handleQuitKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		return tea.Quit, true
 	case keyEsc:
 	default:
-		m.quitArmed = false
+		m.discardKey = ""
 	}
 
 	return nil, false
@@ -515,18 +546,19 @@ func (m *model) handleSpinnerTick(msg spinner.TickMsg) (tea.Model, tea.Cmd) {
 func (m *model) applyingView() string {
 	st := tuistyle.New(m.hasDarkBG)
 
+	hint := "ctrl+c=cancel"
+	if m.canceling {
+		hint = "canceling, ctrl+c again to quit without waiting"
+	}
+
 	return tuistyle.FitLine(st.Header, m.width, fmt.Sprintf(
-		"%s Applying: %s %d item(s)…", m.spin.View(), m.action.Verb, m.applying,
+		"%s Applying: %s %d item(s)…  %s", m.spin.View(), m.action.Verb, m.applying, hint,
 	))
 }
 
 func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.screen == screenApplying {
-		if msg.String() == keyCtrlC {
-			return m, tea.Quit
-		}
-
-		return m, nil
+		return m, m.handleApplyingKey(msg)
 	}
 
 	if m.handleHelpKey(msg) {
@@ -538,6 +570,23 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	return m.handleScreenKey(msg)
+}
+
+// handleApplyingKey stops the batch on ctrl+c instead of quitting, so that
+// what it did is still reported. A second ctrl+c quits without waiting.
+func (m *model) handleApplyingKey(msg tea.KeyPressMsg) tea.Cmd {
+	if msg.String() != keyCtrlC {
+		return nil
+	}
+
+	if m.canceling {
+		return tea.Quit
+	}
+
+	m.canceling = true
+	m.cancelApply()
+
+	return nil
 }
 
 func (m *model) handleScreenKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -565,7 +614,12 @@ func (m *model) handleScreenKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 // quitBlocked makes the first q/esc with marked items only warn.
 func (m *model) quitBlocked() bool {
-	if m.screen != screenList || m.quitArmed {
+	return m.discardBlocked(keyQuit)
+}
+
+// discardBlocked makes the first press of key with marked items only warn.
+func (m *model) discardBlocked(key string) bool {
+	if m.screen != screenList || m.discardKey == key {
 		return false
 	}
 
@@ -574,7 +628,7 @@ func (m *model) quitBlocked() bool {
 		return false
 	}
 
-	m.quitArmed = true
+	m.discardKey = key
 
 	return true
 }
@@ -675,7 +729,7 @@ func (m *model) handleListNavigation(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // plus the fetch command. Shared by cursor movement (handleListNavigation)
 // and the mark keys, which advance the cursor themselves via CursorDown.
 func (m *model) syncDetailCmd() tea.Cmd {
-	if content, ok := m.detailCache[m.list.Index()]; ok {
+	if content, ok := m.detailCache.byIndex[m.list.Index()]; ok {
 		m.detail.SetContent(content)
 	} else {
 		m.detail.SetContent("loading…")
@@ -868,14 +922,20 @@ func (m *model) applyCmd() tea.Cmd {
 		allMarked = append(allMarked, ri)
 	}
 
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.cancelApply = cancel
+	m.canceling = false
+
 	return func() tea.Msg {
+		defer cancel()
+
 		if len(actionIDs) == 0 && len(cascadeIDs) == 0 {
 			return appliedMsg{}
 		}
 
 		var result Result
 
-		if err := m.runBatchInto(&result, m.action, actionIDs, allMarked); err != nil {
+		if err := m.runBatchInto(ctx, &result, m.action, actionIDs, allMarked); err != nil {
 			return appliedMsg{result: result, err: err}
 		}
 
@@ -886,7 +946,7 @@ func (m *model) applyCmd() tea.Cmd {
 			// candidates (that would duplicate them in Applied). Uses
 			// runCascadeBatch (not runBatch) since this step can
 			// legitimately no-op — see its doc comment.
-			opID, err := m.runCascadeBatch(*m.action.CascadeAction, cascadeIDs)
+			opID, err := m.runCascadeBatch(ctx, *m.action.CascadeAction, cascadeIDs)
 			if err != nil {
 				return appliedMsg{result: result, err: err}
 			}
@@ -907,12 +967,13 @@ func (m *model) applyCmd() tea.Cmd {
 // batch still leaves the primary's contribution in result (see applyCmd's
 // doc comment on partial failure).
 func (m *model) runBatchInto(
+	ctx context.Context,
 	result *Result,
 	action Action,
 	ids []string,
 	items []reviewItem,
 ) error {
-	opID, err := m.runBatch(action, ids)
+	opID, err := m.runBatch(ctx, action, ids)
 	if err != nil {
 		if partial, ok := errors.AsType[*PartialError](err); ok {
 			result.Applied = append(result.Applied, partiallyApplied(items, partial.Done)...)
@@ -966,23 +1027,37 @@ func dropDone(ri reviewItem, done []string) (reviewItem, bool) {
 	return ri, len(ri.IDs) > 0
 }
 
-// runBatch runs action.Apply on ids (a no-op returning "", nil if ids is
-// empty) and looks up the resulting op id.
+// applyIDs runs action.Apply on ids. A canceled jj may have been stopped just
+// after it was done, which its error alone doesn't tell.
+// Op ids are looked up regardless of a cancel, to report what was done.
+func (m *model) applyIDs(ctx context.Context, action Action, ids []string) error {
+	err := action.Apply(ctx, m.runner, ids)
+
+	switch {
+	case err == nil:
+		return nil
+	case ctx.Err() != nil:
+		return fmt.Errorf("%s canceled, check `jj op log` for what was done: %w", action.Verb, err)
+	default:
+		return fmt.Errorf("%s: %w", action.Verb, err)
+	}
+}
+
 // runBatch runs action.Apply on ids (a no-op returning "", nil if ids is
 // empty) and looks up the resulting op id. Used for the primary batch,
 // which never silently no-ops when ids is non-empty — an id that doesn't
 // correspond to anything real (e.g. a bookmark name that no longer
 // exists) surfaces as an error from action.Apply, not a quiet success.
-func (m *model) runBatch(action Action, ids []string) (string, error) {
+func (m *model) runBatch(ctx context.Context, action Action, ids []string) (string, error) {
 	if len(ids) == 0 {
 		return "", nil
 	}
 
-	if err := action.Apply(m.ctx, m.runner, ids); err != nil {
-		return "", fmt.Errorf("%s: %w", action.Verb, err)
+	if err := m.applyIDs(ctx, action, ids); err != nil {
+		return "", err
 	}
 
-	opID, err := jj.LastOpID(m.ctx, m.runner)
+	opID, err := jj.LastOpID(context.WithoutCancel(ctx), m.runner)
 	if err != nil {
 		return "", fmt.Errorf("looking up resulting op id: %w", err)
 	}
@@ -1002,21 +1077,23 @@ func (m *model) runBatch(action Action, ids []string) (string, error) {
 // *previous* batch's own opID, so the applied popup showed the same
 // "Undo with: jj op revert X" line twice for what both really are one
 // operation.
-func (m *model) runCascadeBatch(action Action, ids []string) (string, error) {
+func (m *model) runCascadeBatch(
+	ctx context.Context, action Action, ids []string,
+) (string, error) {
 	if len(ids) == 0 {
 		return "", nil
 	}
 
-	before, err := jj.LastOpID(m.ctx, m.runner)
+	before, err := jj.LastOpID(context.WithoutCancel(ctx), m.runner)
 	if err != nil {
 		return "", fmt.Errorf("looking up current op id: %w", err)
 	}
 
-	if err := action.Apply(m.ctx, m.runner, ids); err != nil {
-		return "", fmt.Errorf("%s: %w", action.Verb, err)
+	if err := m.applyIDs(ctx, action, ids); err != nil {
+		return "", err
 	}
 
-	after, err := jj.LastOpID(m.ctx, m.runner)
+	after, err := jj.LastOpID(context.WithoutCancel(ctx), m.runner)
 	if err != nil {
 		return "", fmt.Errorf("looking up resulting op id: %w", err)
 	}
@@ -1101,6 +1178,15 @@ func (m *model) handleOpLogFetched(msg opLogFetchedMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// candidateKey identifies an item's candidate. The change id isn't enough: a
+// commit can have both a local and a remote-only bookmark item, and divergent
+// commits share theirs.
+func candidateKey(c classify.Candidate) string {
+	return fmt.Sprintf("%q", slices.Concat(
+		[]string{c.ChangeID, c.CommitID}, c.LocalBookmarks, c.RemoteIDs(),
+	))
+}
+
 // pruneApplied removes the most recently applied batch's items from the
 // list (they're done, not merely still-marked) and resets the detail
 // cache, since indices shift when items are removed. Only called after a
@@ -1108,7 +1194,7 @@ func (m *model) handleOpLogFetched(msg opLogFetchedMsg) (tea.Model, tea.Cmd) {
 func (m *model) pruneApplied() tea.Cmd {
 	applied := make(map[string]bool, len(m.lastBatch.result.Applied))
 	for _, c := range m.lastBatch.result.Applied {
-		applied[c.ChangeID] = true
+		applied[candidateKey(c)] = true
 	}
 
 	kept := make([]reviewItem, 0, len(m.items))
@@ -1124,7 +1210,7 @@ func (m *model) pruneApplied() tea.Cmd {
 			if ri, left = dropDone(ri, partial.Done); !left {
 				continue
 			}
-		} else if applied[ri.Candidate.ChangeID] {
+		} else if applied[candidateKey(ri.Candidate)] {
 			continue
 		}
 
@@ -1134,7 +1220,7 @@ func (m *model) pruneApplied() tea.Cmd {
 
 	m.items = kept
 	_ = m.list.SetItems(listItems)
-	m.detailCache = make(map[int]string, len(kept))
+	m.detailCache = newDetailCache(len(kept))
 
 	if len(kept) == 0 {
 		m.detail.SetContent("(nothing left to review)")
@@ -1339,12 +1425,17 @@ func (m *model) tally() string {
 			len(marked), m.action.Verb, len(cascade), m.action.CascadeAction.Verb)
 	}
 
-	prefix := fmt.Sprintf("%s | %d/%d reviewed | ", counts, len(m.detailCache), len(m.items))
+	prefix := fmt.Sprintf(
+		"%s | %d/%d reviewed | ",
+		counts,
+		len(m.detailCache.byIndex),
+		len(m.items),
+	)
 
-	if m.quitArmed {
+	if m.discardKey != "" {
 		return fmt.Sprintf(
-			"%s%d marked — q/esc again to discard, any other key to keep reviewing",
-			prefix, len(marked)+len(cascade),
+			"%s%d marked — %s again to discard, any other key to keep reviewing",
+			prefix, len(marked)+len(cascade), m.discardKey,
 		)
 	}
 

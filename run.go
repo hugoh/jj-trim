@@ -298,7 +298,7 @@ func bookmarkItems(
 		keep := classify.KeepRevset(trunk, bookmarksExceptSelf(c))
 		items = append(items, review.Item{
 			IDs:        c.LocalBookmarks,
-			CascadeIDs: []string{classify.PrivateChainRevset(c.ChangeID, keep)},
+			CascadeIDs: []string{classify.PrivateChainRevset(c, keep)},
 			Candidate:  c,
 			Legend:     bookmarkLegend([]classify.Candidate{c}, reason)[0],
 		})
@@ -336,14 +336,14 @@ func newBookmarkContext(trunk string) review.ContextFetcher {
 			return remoteContext(ctx, r, c)
 		}
 
-		show, err := jj.Show(ctx, r, c.ChangeID)
+		show, err := jj.Show(ctx, r, c.ShowID())
 		if err != nil {
 			return "", fmt.Errorf("showing candidate %s: %w", c.ChangeID, err)
 		}
 
 		keep := classify.KeepRevset(trunk, bookmarksExceptSelf(c))
 
-		chain, err := jj.Log(ctx, r, classify.PrivateChainRevset(c.ChangeID, keep),
+		chain, err := jj.Log(ctx, r, classify.PrivateChainRevset(c, keep),
 			`self.change_id().shortest() ++ "\n"`)
 		if err != nil {
 			return "", fmt.Errorf("checking private chain of %s: %w", c.ChangeID, err)
@@ -363,7 +363,7 @@ func newBookmarkContext(trunk string) review.ContextFetcher {
 // trunk (so MergedBookmarks/apply can't catch them) but are very likely
 // safe to clean up anyway: ProbablyMerged (message found in trunk history —
 // the signature of a squash-merged PR) takes priority over Stale (old, no
-// tracked remote). Never auto-deleted by apply — see DESIGN.md.
+// tracked remote). Never auto-deleted by apply.
 func heuristicBookmarks(
 	ctx context.Context,
 	r jj.Runner,
@@ -465,9 +465,55 @@ func classifyAllBookmarks(
 		return b, err
 	}
 
+	trunkNames, err := trunkBookmarkNames(ctx, r, trunk)
+	if err != nil {
+		return b, err
+	}
+
+	b.merged = withoutBookmarks(b.merged, trunkNames)
+	b.probablyMerged = withoutBookmarks(b.probablyMerged, trunkNames)
+	b.stale = withoutBookmarks(b.stale, trunkNames)
+
 	b.remoteMerged, b.remoteProbably, err = remoteBookmarks(ctx, r, trunk, protectedGlobs)
 
 	return b, err
+}
+
+// usualTrunkNames are never offered for deletion, locally or on a remote.
+//
+//nolint:gochecknoglobals // read-only name list
+var usualTrunkNames = []string{"main", "master", "trunk"}
+
+// trunkBookmarkNames returns the names a local trunk bookmark may have: the
+// usual ones, plus those of the bookmarks on trunk itself, which is how a
+// `develop` that is behind develop@origin is recognized.
+func trunkBookmarkNames(ctx context.Context, r jj.Runner, trunk string) ([]string, error) {
+	onTrunk, err := jj.BookmarkNamesAt(ctx, r, trunk)
+	if err != nil {
+		return nil, fmt.Errorf("listing trunk's bookmarks: %w", err)
+	}
+
+	return slices.Concat(usualTrunkNames, onTrunk), nil
+}
+
+// withoutBookmarks removes names from candidates' local bookmarks, dropping
+// the candidates left with none (as a conflicted bookmark's are from the
+// start — see classify.Template).
+func withoutBookmarks(candidates []classify.Candidate, names []string) []classify.Candidate {
+	var kept []classify.Candidate
+
+	for _, c := range candidates {
+		c.LocalBookmarks = slices.DeleteFunc(
+			slices.Clone(c.LocalBookmarks),
+			func(name string) bool { return slices.Contains(names, name) },
+		)
+
+		if len(c.LocalBookmarks) > 0 {
+			kept = append(kept, c)
+		}
+	}
+
+	return kept
 }
 
 func (b bookmarkBuckets) remote() []classify.Candidate {
@@ -599,8 +645,7 @@ func runCommits(
 
 // commitsTrunk is used internally by `commits review`'s cascade-abandon to
 // know where a fork's private chain ends — not exposed as a --trunk flag on
-// `commits` (its candidate revset itself never references trunk(), per
-// DESIGN.md), so the default is always used.
+// `commits` (its candidate revset itself never references trunk()), so the default is always used.
 const commitsTrunk = defaultTrunkRevset
 
 // forkBucket pairs one commits classification bucket's candidates with the
@@ -632,8 +677,8 @@ func bucketByReason(buckets []forkBucket, reason classify.Reason) []classify.Can
 // forkReviewItems builds the review.Item list for `commits review`, one
 // bucket at a time in the order classifyForks produced them (highest
 // confidence first — see classify.GitCommitDuplicates), each bucket
-// oldest-first within itself (per DESIGN.md: highest-confidence stale
-// forks come first). None are pre-marked — an anonymous fork is never
+// oldest-first within itself (highest-confidence stale forks
+// come first). None are pre-marked — an anonymous fork is never
 // certain to be safe. Marking a candidate abandons its full private chain
 // back to trunk, not just the head — see forkKeepRevset. all is the full
 // combined candidate set (see combineForks) — passed in rather than
@@ -672,9 +717,9 @@ func forkItemsForReason(
 		entry := classify.BuildLegend([]classify.Candidate{c}, reason)[0]
 		entry.DiffStat = ageAndDiffStat(c)
 
-		keep := forkKeepRevset(trunk, allForks, c.ChangeID)
+		keep := forkKeepRevset(trunk, allForks, c)
 		items = append(items, review.Item{
-			IDs:       []string{classify.PrivateChainRevset(c.ChangeID, keep)},
+			IDs:       []string{classify.PrivateChainRevset(c, keep)},
 			Candidate: c,
 			Legend:    entry,
 		})
@@ -702,19 +747,18 @@ func combineForks(buckets []forkBucket) []classify.Candidate {
 }
 
 // forkKeepRevset returns what a fork candidate's private-chain abandon must
-// never touch: trunk, every bookmark, @, and every OTHER fork candidate's
-// ancestry — the last part matters because fork heads are never bookmarked,
-// so two stacks sharing a private base commit would otherwise both think
-// they own it; protecting sibling candidates' ancestry means the shared
-// base survives unless every fork built on it is marked in the same
-// session, rather than being abandoned out from under whichever one wasn't
-// marked.
-func forkKeepRevset(trunk string, forks []classify.Candidate, selfID string) string {
-	others := make([]string, 0, len(forks))
+// never touch: trunk, every bookmark, every working copy, and every OTHER
+// fork candidate's ancestry — the last part matters because fork heads are
+// never bookmarked, so two stacks sharing a private base commit would
+// otherwise both think they own it, and abandoning one would pull the base
+// out from under the other. The base survives even when every fork built on
+// it is marked: it's then a head of its own, listed the next time round.
+func forkKeepRevset(trunk string, forks []classify.Candidate, self classify.Candidate) string {
+	others := make([]classify.Candidate, 0, len(forks))
 
 	for _, c := range forks {
-		if c.ChangeID != selfID {
-			others = append(others, c.ChangeID)
+		if c.Revset() != self.Revset() {
+			others = append(others, c)
 		}
 	}
 
@@ -728,12 +772,12 @@ func forkKeepRevset(trunk string, forks []classify.Candidate, selfID string) str
 // alongside the head itself.
 func newForkContext(trunk string, forks []classify.Candidate) review.ContextFetcher {
 	return func(ctx context.Context, r jj.Runner, c classify.Candidate) (string, error) {
-		show, err := jj.Show(ctx, r, c.ChangeID)
+		show, err := jj.Show(ctx, r, c.ShowID())
 		if err != nil {
 			return "", fmt.Errorf("showing candidate %s: %w", c.ChangeID, err)
 		}
 
-		descendants, err := jj.Log(ctx, r, classify.DescendantsRevset(c.ChangeID),
+		descendants, err := jj.Log(ctx, r, classify.DescendantsRevset(c),
 			`self.change_id().shortest() ++ "\n"`)
 		if err != nil {
 			return "", fmt.Errorf("checking descendants of %s: %w", c.ChangeID, err)
@@ -743,9 +787,9 @@ func newForkContext(trunk string, forks []classify.Candidate) review.ContextFetc
 			show += "\nDescendants that will be rebased onto the parent:\n" + descendants
 		}
 
-		keep := forkKeepRevset(trunk, forks, c.ChangeID)
+		keep := forkKeepRevset(trunk, forks, c)
 
-		chain, err := jj.Log(ctx, r, classify.PrivateChainRevset(c.ChangeID, keep),
+		chain, err := jj.Log(ctx, r, classify.PrivateChainRevset(c, keep),
 			`self.change_id().shortest() ++ "\n"`)
 		if err != nil {
 			return "", fmt.Errorf("checking private chain of %s: %w", c.ChangeID, err)
@@ -821,7 +865,7 @@ func forksPreviewRevset(buckets []forkBucket, noDescriptionOnly bool) string {
 	b.WriteString(base)
 
 	for _, c := range bucketByReason(buckets, classify.ReasonGitCommitDuplicate) {
-		fmt.Fprintf(&b, " | %s", classify.ChangeIDRevset(c.ChangeID))
+		fmt.Fprintf(&b, " | %s", c.Revset())
 	}
 
 	return b.String()

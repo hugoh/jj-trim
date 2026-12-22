@@ -1,8 +1,7 @@
 // Package review implements jj-trim's shared interactive review TUI, used
 // by both `jj-trim bookmarks --review` and `jj-trim commits --review`: a
 // navigable list of candidates with a detail pane, a live tally, and an
-// explicit apply/cancel gate. See DESIGN.md's Visualization & review UX
-// section.
+// explicit apply/cancel gate.
 package review
 
 import (
@@ -124,10 +123,29 @@ func (m *model) Outcome() (Result, error) {
 // child hasn't recorded into its own Outcome yet.
 type ChildStatus interface {
 	Idle() bool
+	// Leave asks to discard the session for key, one of the caller's own.
+	// handled is false when key should go to the session instead. Marked
+	// items make the first press only warn, as q does.
+	Leave(key string) (leave, handled bool)
 }
 
 // Idle implements ChildStatus.
 func (m *model) Idle() bool {
+	marked, cascade := m.markedItems()
+
+	return m.onList() && len(marked)+len(cascade) == 0
+}
+
+// Leave implements ChildStatus.
+func (m *model) Leave(key string) (bool, bool) {
+	if !m.onList() {
+		return false, false
+	}
+
+	return m.Idle() || !m.discardBlocked(key), true
+}
+
+func (m *model) onList() bool {
 	return m.screen == screenList && !m.showHelp
 }
 
@@ -167,8 +185,8 @@ func NewModel(
 
 // NewModelWithResult is NewModel, seeded with an already-accumulated
 // Result — used by internal/browse when it rebuilds the child for a mode
-// or filters switch (only ever done while the previous child reports
-// Idle, so nothing marked/pending is in flight — see ChildStatus), so a
+// or filters switch (only ever done once the previous child agreed to
+// Leave, so nothing is in flight — see ChildStatus), so a
 // batch already applied under the previous child isn't lost once the
 // session eventually quits and Outcome() is read from whichever child is
 // current at that point.
@@ -203,11 +221,13 @@ func Run(
 	program := tea.NewProgram(m, tea.WithInput(in), tea.WithOutput(out), tea.WithContext(ctx))
 
 	finalModel, err := program.Run()
+
+	result, outcomeErr := resultFromFinalModel(finalModel)
 	if err != nil {
-		return Result{}, fmt.Errorf("review tui: %w", err)
+		return result, fmt.Errorf("review tui: %w", err)
 	}
 
-	return resultFromFinalModel(finalModel)
+	return result, outcomeErr
 }
 
 // resultFromFinalModel recovers Run's return value from program.Run()'s

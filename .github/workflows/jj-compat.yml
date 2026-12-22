@@ -38,6 +38,7 @@ jobs:
             jj:
               - "internal/jj/**"
               - "internal/classify/**"
+              - "*.go"
               - "go.mod"
               - "go.sum"
               - ".github/workflows/jj-compat.yml"
@@ -50,7 +51,7 @@ jobs:
       contents: read
     with:
       tool: jj
-      test-target: "./internal/jj/..."
+      test-target: "./..."
 
   # Stable check name for branch protection: the reusable workflow's own
   # "jj / versions" and "jj / gate" checks only get created once its jobs

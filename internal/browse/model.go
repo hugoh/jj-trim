@@ -2,6 +2,7 @@ package browse
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -21,6 +22,14 @@ import (
 // review model's own view — subtracted from every tea.WindowSizeMsg
 // forwarded to the child so it sizes its list/detail split correctly.
 const tabBarH = 1
+
+// Keys browse handles itself instead of passing them to the child.
+const (
+	keyTab     = "tab"
+	keyFilters = "f"
+)
+
+var errNegative = errors.New("must not be negative")
 
 type screen int
 
@@ -66,6 +75,10 @@ type model struct {
 	// child can only be built once the load completes, but the outgoing
 	// child (and its Result) is gone by then.
 	pendingCarry review.Result
+	// submitted and previousCfg are the filters form being loaded and the
+	// settings it replaces, to go back to if the load fails. nil otherwise.
+	submitted   *filtersForm
+	previousCfg trimconfig.Config
 
 	width, height int
 	hasDarkBG     bool
@@ -238,13 +251,27 @@ func (m *model) handleSpinnerTick(msg spinner.TickMsg) (tea.Model, tea.Cmd) {
 }
 
 // handleSessionLoaded processes the result of an async load (initial,
-// toggleMode, or applyFilters). On failure, m.err/tea.Quit mirrors the
+// toggleMode, or applyFilters). A failure of the latter is most likely due to
+// what the user typed (e.g. an invalid trunk revset), so it returns to the
+// form, with the previous child still in place. Otherwise m.err/tea.Quit mirrors the
 // convention every other in-session failure already uses (checked by
 // browse.Run via fm.err after program.Run() returns). On success, builds
 // the child seeded with whatever Result was carried forward from the
 // outgoing child (see pendingCarry) — always via NewModelWithResult, since
 // a zero Result behaves identically to NewModel for the very first load.
 func (m *model) handleSessionLoaded(msg sessionLoadedMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil && m.submitted != nil {
+		m.filters, m.submitted = m.submitted, nil
+		m.filters.err = loadErrorText(msg.err)
+		m.cfg = m.previousCfg
+		m.pendingCarry = review.Result{}
+		m.screen = screenFilters
+
+		return m, nil
+	}
+
+	m.submitted = nil
+
 	if msg.err != nil {
 		m.err = msg.err
 
@@ -266,10 +293,10 @@ func (m *model) handleSessionLoaded(msg sessionLoadedMsg) (tea.Model, tea.Cmd) {
 	if he, ok := m.child.(review.HelpExtender); ok {
 		he.AddHelp(
 			key.NewBinding(
-				key.WithKeys("tab"),
-				key.WithHelp("tab", "switch mode (bookmarks/commits)"),
+				key.WithKeys(keyTab),
+				key.WithHelp(keyTab, "switch mode (bookmarks/commits)"),
 			),
-			key.NewBinding(key.WithKeys("f"), key.WithHelp("f", "edit filters")),
+			key.NewBinding(key.WithKeys(keyFilters), key.WithHelp(keyFilters, "edit filters")),
 		)
 	}
 
@@ -278,6 +305,18 @@ func (m *model) handleSessionLoaded(msg sessionLoadedMsg) (tea.Model, tea.Cmd) {
 	m.child, sizeCmd = m.child.Update(m.childWindowSize())
 
 	return m, tea.Batch(m.child.Init(), sizeCmd)
+}
+
+// loadErrorText is what jj itself said, if err comes from it: the full error
+// starts with the command, which is long and not something the user typed.
+func loadErrorText(err error) string {
+	if execErr, ok := errors.AsType[*jj.ExecError](err); ok {
+		if text := strings.TrimSpace(execErr.Stderr); text != "" {
+			return strings.TrimPrefix(text, "Error: ")
+		}
+	}
+
+	return err.Error()
 }
 
 func (m *model) handleWindowSize(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
@@ -329,9 +368,10 @@ func (m *model) handleLoadingKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // review's own model — that propagates up through this delegation
 // unchanged, since browse never intercepts them itself.
 //
-// tab/f are only intercepted while the child reports Idle (see
-// childIdle) — otherwise they're forwarded to the child like any other
-// key. Intercepting them unconditionally used to be a real bug: pressing
+// tab/f are only intercepted while the child is on its list screen (see
+// review.ChildStatus) — otherwise they're forwarded to the child like any
+// other key — and with items marked, the first press only warns.
+// Intercepting them unconditionally used to be a real bug: pressing
 // `f`/`tab` while the child was showing its confirm screen (marked items
 // awaiting confirm) or its post-apply popup discarded that state outright
 // (a rebuilt child starts from scratch), and — worse — an apply command
@@ -340,14 +380,20 @@ func (m *model) handleLoadingKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // resolved (Update routes non-key messages by m.screen), silently losing
 // a real jj mutation's result and risking a double-apply on retry. Since
 // the child never leaves its confirm/applied screens for screenList until
-// that flow is fully resolved, gating on Idle rules out both cases with
+// that flow is fully resolved, that gate rules out both cases with
 // one check instead of two special cases.
 func (m *model) handleChildScreenKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.childIdle() {
-		switch msg.String() {
-		case "tab":
+	switch pressed := msg.String(); pressed {
+	case keyTab, keyFilters:
+		leave, handled := m.childLeave(pressed)
+
+		switch {
+		case !handled:
+		case !leave:
+			return m, nil
+		case pressed == keyTab:
 			return m.toggleMode()
-		case "f":
+		default:
 			m.screen = screenFilters
 			m.filters = newFiltersForm(m.mode, m.cfg)
 
@@ -362,20 +408,22 @@ func (m *model) handleChildScreenKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-// childIdle reports whether it's safe to intercept browse's own chrome
-// keys or discard the child model outright — see handleChildScreenKey's
-// doc comment. The child is always a *review model built by NewModel/
+// childLeave asks the child whether pressed may discard it — see
+// handleChildScreenKey's doc comment. The child is always a *review model built by NewModel/
 // NewModelWithResult, both of which implement review.ChildStatus, so the
 // type assertion only fails in tests that swap in some other tea.Model.
-func (m *model) childIdle() bool {
+func (m *model) childLeave(pressed string) (bool, bool) {
 	cs, ok := m.child.(review.ChildStatus)
+	if !ok {
+		return false, false
+	}
 
-	return ok && cs.Idle()
+	return cs.Leave(pressed)
 }
 
 // childResult recovers the child's accumulated Result so it can be
 // carried forward into a replacement child (see toggleMode/applyFilters)
-// — called only while childIdle() is true, so the child is never mid-
+// — called only once childLeave agreed, so the child is never mid-
 // popup and its pendingError is always nil.
 func (m *model) childResult() review.Result {
 	fs, ok := m.child.(review.FinishedSession)
@@ -394,8 +442,8 @@ func (m *model) childResult() review.Result {
 // instead of a Kong subcommand. The outgoing child's accumulated Result is
 // stashed in m.pendingCarry (see its doc comment) so a batch already
 // applied under the previous mode isn't lost once the new child is built
-// in handleSessionLoaded — only reachable while childIdle() is true (see
-// handleChildScreenKey), so there's never a pending popup/marks to lose
+// in handleSessionLoaded — only reachable once childLeave agreed (see
+// handleChildScreenKey), so there's never a pending popup to lose
 // alongside it.
 func (m *model) toggleMode() (tea.Model, tea.Cmd) {
 	next := ModeCommits
@@ -432,7 +480,7 @@ func (m *model) handleFiltersKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "enter":
 		return m.applyFilters()
-	case "tab":
+	case keyTab:
 		m.filters.focusNext()
 
 		return m, nil
@@ -463,10 +511,10 @@ func (m *model) handleFiltersKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // session (see toggleMode's doc comment for the pendingCarry/async
 // pattern this shares). A parse error (e.g. an unparsable stale-after
 // duration) stays on the filters screen with an inline message rather than
-// losing the form's contents. The child was idle when the filters screen
+// losing the form's contents. The child was on its list screen when the filters screen
 // was entered (the only way to reach it — see handleChildScreenKey) and
 // has been untouched (no messages are routed to it while m.screen ==
-// screenFilters) ever since, so it's still idle now — safe to read its
+// screenFilters) ever since, so it still is now — safe to read its
 // Result via childResult.
 func (m *model) applyFilters() (tea.Model, tea.Cmd) {
 	newCfg, err := m.filters.apply(m.cfg)
@@ -476,9 +524,10 @@ func (m *model) applyFilters() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	m.cfg = newCfg
+	m.previousCfg, m.cfg = m.cfg, newCfg
 	m.pendingCarry = m.childResult()
-	m.filters = nil
+	m.submitted, m.filters = m.filters, nil
+	m.submitted.err = ""
 	m.screen = screenLoading
 
 	return m, tea.Batch(
@@ -678,6 +727,10 @@ func (f *filtersForm) apply(base trimconfig.Config) (trimconfig.Config, error) {
 		return trimconfig.Config{}, fmt.Errorf("stale after %q: %w", staleRaw, err)
 	}
 
+	if d < 0 {
+		return trimconfig.Config{}, fmt.Errorf("stale after %q: %w", staleRaw, errNegative)
+	}
+
 	cfg.StaleAfter = &d
 
 	return cfg, nil
@@ -740,7 +793,7 @@ func (f *filtersForm) view(width int, hasDarkBG bool) string {
 
 	if f.err != "" {
 		b.WriteString("\n")
-		b.WriteString(st.ErrorText.Render("error: " + f.err))
+		b.WriteString(st.ErrorText.Render(ansi.Wrap("error: "+f.err, width, "")))
 		b.WriteString("\n")
 	}
 

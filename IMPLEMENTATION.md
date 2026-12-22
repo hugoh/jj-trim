@@ -1,11 +1,11 @@
 # jj-trim: Go implementation & testing design
 
 > Items still needing a decision are marked **OPEN:** — `grep -n 'OPEN:'
-> DESIGN.md IMPLEMENTATION.md` to find all of them across both docs.
+> IMPLEMENTATION.md` to find all of them.
 
 ## Scope
 
-`DESIGN.md` settles the product-level decisions: Go as the implementation
+The product-level decisions are taken as given: Go as the implementation
 language, a non-destructive-by-default CLI, and a Tooling & CI setup
 modeled on `../hrd`. This doc is the next layer down — how the Go program
 itself is structured and tested.
@@ -20,8 +20,7 @@ explicitly rejected with reasons (see "Explicit non-adoptions").
 The key shape difference driving most of these calls: hrd is a
 **multi-repo, multi-backend dispatcher** with a `hrd git ...` / `hrd jj
 ...` / `hrd shell ...` subcommand tree and a full-screen TUI dashboard.
-jj-trim is **two subcommand groups** (`bookmarks`, `commits`, mapping 1:1
-onto Part 1/Part 2 — see DESIGN.md's CLI surface, each nesting
+jj-trim is **two subcommand groups** (`bookmarks`, `commits`, each nesting
 `preview`/`apply`/`review` leaves), operating on one repo, sharing a
 single interactive review TUI (`review`, `internal/review/`).
 Several of hrd's patterns exist specifically to solve problems jj-trim
@@ -34,7 +33,7 @@ doesn't have.
 | **Kong**                       | **Chosen**          | Declarative struct-tag flags give type-safe binding (`Apply bool \`help:"..."\``) instead of stringly-typed lookups (`cmd.Bool("apply")`); a flags-only CLI is exactly Kong's sweet spot. Trivially testable — construct the struct directly, no app-bootstrap ceremony needed in tests. Effectively zero transitive dependency weight. |
 | Cobra                          | Rejected            | Proven at scale (kubectl, `gh`, Hugo) but built for deep nested subcommand trees and pairs naturally with Viper-style config layering — both solve problems jj-trim doesn't have. Heavier than the CLI surface justifies.                                                                                                               |
 | `urfave/cli/v3` (hrd's choice) | Rejected            | Its value is structuring many nested subcommands with shared dispatch logic (`hrd git`, `hrd jj`, `hrd shell`, plus TUI). jj-trim's `bookmarks`/`commits` is a shallow, 2-leaf split, not the deep multi-level dispatch tree urfave's machinery earns its weight on.                                                                    |
-| stdlib `flag`                  | Rejected            | Genuinely simplest, but loses usage-text generation, subcommand dispatch, and typed slice/glob flags (`--protected <glob,...>`) that Kong gives for free; not worth hand-rolling for the flag count in DESIGN.md's CLI surface.                                                                                                         |
+| stdlib `flag`                  | Rejected            | Genuinely simplest, but loses usage-text generation, subcommand dispatch, and typed slice/glob flags (`--protected <glob,...>`) that Kong gives for free; not worth hand-rolling for the flag count.                                                                                                                                    |
 
 Kong's `cmd:""` struct tag handles jj-trim's subcommand tree natively — no
 extra dependency needed for that, and the framework choice above is
@@ -96,7 +95,7 @@ dispatch convention.
 [`willabides/kongplete`](https://github.com/willabides/kongplete) (built
 on `posener/complete`), which introspects Kong's own `Model()` to generate
 bash/zsh/fish completion scripts — an additional dependency, not something
-Kong provides for free. Not adopted yet; see Future ideas in DESIGN.md.
+Kong provides for free. Not adopted yet.
 
 ## Package layout
 
@@ -157,9 +156,9 @@ top of it, without a real `jj` binary or subprocess involved.
 
 ### `internal/classify/` — pure logic, highest test-value package
 
-Revset construction (Part 1's `merged` query, Part 2's
-`heads(mutable()) ~ bookmarks() ~ @` plus the no-description/age/
-already-merged sub-filters from DESIGN.md) and parsing of jj's output into
+Revset construction (the `merged` bookmarks query, the
+`heads(mutable()) ~ bookmarks() ~ working_copies()` forks query plus the
+no-description/age/already-merged sub-filters) and parsing of jj's output into
 Go structs (`ChangeID`, `Description`, `CommitDate`, ...). No `Runner`, no
 subprocess, anywhere in this package — string and struct manipulation
 only, which makes it the cheapest package to test exhaustively and the one
@@ -180,8 +179,7 @@ there's no reason to re-solve it.
 
 ### `internal/review/` — shared interactive review TUI
 
-**Revised from an earlier plain-stdin-prompt design** (see DESIGN.md's
-"Why this isn't a plain prompt loop, after all") once the UX grew
+**Revised from an earlier plain-stdin-prompt design** once the UX grew
 non-linear navigation and a live tally — neither fits a sequential
 `read line, act, discard` loop. Built on
 [Bubbletea](https://github.com/charmbracelet/bubbletea) (`charm.land/bubbletea/v2`
@@ -230,15 +228,15 @@ one choice), and its `Item.IDs` is _also_ a `PrivateChainRevset` expression
 rather than a literal change id — marking a fork head now abandons its
 whole private chain in one batch, not just the head (an earlier version
 abandoned only the marked change id, which meant a 5-commit private stack
-needed 5 separate `commits review` passes to fully clean). See DESIGN.md's
-Part 2 Action section and `internal/classify.KeepRevset`/`PrivateChainRevset`.
+needed 5 separate `commits review` passes to fully clean). See
+`internal/classify.KeepRevset`/`PrivateChainRevset`.
 
 **Every item starts unmarked**, including the certain `merged` bucket —
 `review` always requires an explicit per-item choice; `apply` is the
 separate non-interactive subcommand for bulk-deleting `merged` without a
 review step. An earlier draft pre-marked `merged` items by default, which
 made the TUI's first screen look like something was already selected
-before the user acted — see DESIGN.md's Visualization & review UX section.
+before the user acted.
 
 **Bubbletea model** (`internal/review/model.go`): a `bubbles/list.Model`
 with a custom delegate, paired with a `bubbles/viewport.Model` for the
@@ -290,8 +288,8 @@ waiting for input that can never arrive.
 
 ### `internal/preview/` — graph preview
 
-Builds the `jj log -r <revset>` invocation per DESIGN.md's "reuse jj log
-itself" decision and calls `jj.LogPreview` to stream jj's own stdout
+Builds the `jj log -r <revset>` invocation (reusing jj log itself rather than
+redrawing its graph) and calls `jj.LogPreview` to stream jj's own stdout
 straight through — using jj's **default**, unmodified template.
 Deliberately does **not** parse or re-render the graph, and deliberately
 does **not** attempt to inject per-commit annotations via a custom `-T`
@@ -352,10 +350,9 @@ so the fixture itself can't drift from what `jj` actually produces.
 **Runtime-skipped, not build-tag-gated**: `t.Skip()` if `jj` isn't found on
 `PATH`, exactly like hrd's `initJJRepo` helper. This is simpler than
 partitioning a separate `-tags=integration` suite, and CI always has `jj`
-available (mise installs it per DESIGN.md's Tooling & CI section), so the
+available (mise installs it), so the
 skip path never actually triggers there — these tests run as a normal part
-of `go test ./...`. (DESIGN.md's Tooling & CI section has been corrected to
-match this.)
+of `go test ./...`.
 
 ### Golden / end-to-end tests: `testscript`, not a hand-rolled `-update` flag
 
@@ -425,7 +422,7 @@ of unit branch coverage.
 - **`errgroup`-based parallel multi-repo runner** — jj-trim operates on one
   repo at a time; there's no fan-out concept in the design to parallelize.
 - **Backend plugin registry** (git/jj abstraction) — jj-trim only ever
-  targets jj; already noted in DESIGN.md's Landscape section.
+  targets jj.
 - **`--` separator pre-parsing** for pass-through subcommand args —
   jj-trim doesn't expose "run an arbitrary jj command through me"; every
   jj invocation is internally constructed by `internal/jj`'s typed methods.
@@ -435,15 +432,14 @@ of unit branch coverage.
   complexity, while jj-trim's review was "a linear one-candidate-at-a-time
   prompt" not worth a TUI framework for). That framing stopped holding once
   the review UX grew back-navigation and a live tally, which a plain
-  stdin loop can't do cleanly — see DESIGN.md's "Why this isn't a plain
-  prompt loop, after all" for the full reasoning. jj-trim now depends on
+  stdin loop can't do cleanly. jj-trim now depends on
   the same `charm.land/bubbletea`/`bubbles`/`lipgloss` versions hrd pins,
   but not hrd's own `internal/tui/` code (command bar, mouse, persistent
   state, filtering) — jj-trim's TUI is a narrower list + detail + tally +
   confirm screen.
-- **TOML config (`go-toml/v2`)** — DESIGN.md already defers config-file
-  support (persisted `--protected` globs, review exclude list) to Future
-  ideas; no reason to take the dependency before there's a concrete config
+- **TOML config (`go-toml/v2`)** — config-file support is deferred (persisted
+  `--protected` globs, review exclude list); no reason to take the
+  dependency before there's a concrete config
   shape to parse.
 - **Non-zero exit as data, not error** (hrd's `RunResult{ExitCode}`
   pattern) — fits hrd's "run this across N repos, report which failed"

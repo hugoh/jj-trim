@@ -10,7 +10,7 @@ TUI — with jj's own `jj op revert` as the safety net.
 ## Features
 
 - **Merged bookmark detection** — bookmarks whose commit is an ancestor of
-  `trunk()`. Provably safe, the only bucket `bookmarks apply` touches without a
+  `trunk()`. Trunk's own bookmarks and conflicted ones are left out. Provably safe, the only bucket `bookmarks apply` touches without a
   review step.
 - **Probably-merged (squash-merge) detection** — bookmarks whose commit
   description appears verbatim in a trunk commit, catching the GitHub-style
@@ -27,7 +27,7 @@ TUI — with jj's own `jj op revert` as the safety net.
 - **Stale bookmark detection** — old local-only bookmarks past a configurable
   age threshold (default 90 days). Heuristic, never auto-deleted.
 - **Anonymous fork discovery** — commits in `heads(mutable())` that aren't on
-  any bookmark or the working copy. Sub-classified into git-bypass duplicates
+  any bookmark or any workspace's working copy. Sub-classified into git-bypass duplicates
   (content-identical to a kept commit, almost certainly orphaned working-copy
   artifacts), no-description forks, and described forks.
 - **Preview graph using jj's own log** — the tool simply passes a revset to
@@ -36,8 +36,9 @@ TUI — with jj's own `jj op revert` as the safety net.
 - **Interactive TUI** — Bubbletea-based list + detail pane + confirm flow.
   Toggle between bookmarks and commits mode, mark items for delete or abandon,
   see a live tally, and explicitly confirm before anything is written.
-- **Safe by default** — bare `jj-trim` previews only. Nothing is deleted or
-  abandoned without `bookmarks apply` or an explicit review session.
+- **Safe by default** — `jj-trim bookmarks` and `jj-trim commits` only preview,
+  and bare `jj-trim` opens the TUI. Nothing is deleted or abandoned without
+  `bookmarks apply` or a confirmation in the TUI.
 - **Composable with jj's own safe guards** — every batch operation prints the
   `jj op revert <op-id>` command to undo exactly that batch.
 
