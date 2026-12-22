@@ -276,7 +276,7 @@ func TestLog_RealRepo_ProtectedTrunkBookmark(t *testing.T) {
 	r := dirRunner{dir: dir}
 
 	// main sits exactly on trunk; the ~ trunk() exclusion must keep it out
-	// of the merged set (see DESIGN.md's correctness note).
+	// of the merged set.
 	out, err := jj.Log(context.Background(), r, "bookmarks() & ::trunk() ~ trunk()",
 		`self.change_id().shortest()`)
 	require.NoError(t, err)
@@ -386,7 +386,7 @@ func TestLogPreview_RealRepo(t *testing.T) {
 // repoWithBookmarkAncestorOfTrunk creates a temp repo where "merged" is a
 // strict ancestor of trunk (main) — unlike repoWithMergedBookmark, main is
 // advanced one more commit past the bookmark, so "merged" != trunk. This is
-// the case DESIGN.md's cascade safety-tier note relies on: a bookmark
+// the case cascade abandoning relies on: a bookmark
 // that's part of trunk's own history should have an empty private chain.
 func repoWithBookmarkAncestorOfTrunk(t *testing.T) (string, string) {
 	t.Helper()
@@ -456,11 +456,19 @@ func TestPrivateChainRevset_RealRepo_BookmarkOnTrunkAncestry_DegradesToEmpty(t *
 	r := dirRunner{dir: dir}
 
 	keep := classify.KeepRevset("main", "bookmarks()")
-	out, err := jj.Log(context.Background(), r, classify.PrivateChainRevset(changeID, keep),
-		`self.change_id() ++ "\n"`)
+	out, err := jj.Log(
+		context.Background(),
+		r,
+		classify.PrivateChainRevset(candidate(changeID), keep),
+		`self.change_id() ++ "\n"`,
+	)
 	require.NoError(t, err)
 	require.Empty(t, strings.TrimSpace(out),
 		"a bookmark that's already an ancestor of trunk must have an empty private chain")
+}
+
+func candidate(changeID string) classify.Candidate {
+	return classify.Candidate{ChangeID: changeID}
 }
 
 // bookmarksExceptSelf mirrors run.go's bookmarksExceptSelf: bookmarks()
@@ -492,7 +500,7 @@ func TestCascadeAbandon_RealRepo_MergedBookmark_AlwaysDeletesRef(t *testing.T) {
 	r := dirRunner{dir: dir}
 
 	keep := classify.KeepRevset("main", bookmarksExceptSelf(mergedBookmarkName))
-	chain := classify.PrivateChainRevset(changeID, keep)
+	chain := classify.PrivateChainRevset(candidate(changeID), keep)
 
 	out, err := jj.Log(context.Background(), r, chain, `self.change_id() ++ "\n"`)
 	require.NoError(t, err)
@@ -516,8 +524,12 @@ func TestPrivateChainRevset_RealRepo_PrivateHistory_ResolvesChain(t *testing.T) 
 	r := dirRunner{dir: dir}
 
 	keep := classify.KeepRevset("main", bookmarksExceptSelf("private"))
-	out, err := jj.Log(context.Background(), r, classify.PrivateChainRevset(changeID, keep),
-		`self.change_id() ++ "\n"`)
+	out, err := jj.Log(
+		context.Background(),
+		r,
+		classify.PrivateChainRevset(candidate(changeID), keep),
+		`self.change_id() ++ "\n"`,
+	)
 	require.NoError(t, err)
 
 	ids := changeIDs(t, out)
@@ -534,7 +546,7 @@ func TestAbandon_RealRepo_PrivateChain_RemovesBookmarkAsSideEffect(t *testing.T)
 
 	keep := classify.KeepRevset("main", bookmarksExceptSelf("private"))
 	require.NoError(t, jj.Abandon(context.Background(), r, []string{
-		classify.PrivateChainRevset(changeID, keep),
+		classify.PrivateChainRevset(candidate(changeID), keep),
 	}))
 
 	out := runIn(t, dir, "bookmark", "list")
@@ -551,9 +563,13 @@ func TestPrivateChainRevset_RealRepo_SharedForkBase_ProtectedUnlessBothMarked(t 
 
 	// Marking only fork A: keep must include fork B's ancestry, so the
 	// shared base survives.
-	keepProtectingB := classify.KeepRevset("main", "bookmarks()", headB)
-	out, err := jj.Log(context.Background(), r, classify.PrivateChainRevset(headA, keepProtectingB),
-		`self.change_id() ++ "\n"`)
+	keepProtectingB := classify.KeepRevset("main", "bookmarks()", candidate(headB))
+	out, err := jj.Log(
+		context.Background(),
+		r,
+		classify.PrivateChainRevset(candidate(headA), keepProtectingB),
+		`self.change_id() ++ "\n"`,
+	)
 	require.NoError(t, err)
 	require.NotContains(t, changeIDs(t, out), base,
 		"the shared base must not be abandoned while the other fork still depends on it")
@@ -561,8 +577,12 @@ func TestPrivateChainRevset_RealRepo_SharedForkBase_ProtectedUnlessBothMarked(t 
 	// Marking both forks: neither protects the other, so the shared base
 	// is no longer needed by anything and both chains include it.
 	keepNeither := classify.KeepRevset("main", "bookmarks()")
-	outA, err := jj.Log(context.Background(), r, classify.PrivateChainRevset(headA, keepNeither),
-		`self.change_id() ++ "\n"`)
+	outA, err := jj.Log(
+		context.Background(),
+		r,
+		classify.PrivateChainRevset(candidate(headA), keepNeither),
+		`self.change_id() ++ "\n"`,
+	)
 	require.NoError(t, err)
 	require.Contains(t, changeIDs(t, outA), base)
 }

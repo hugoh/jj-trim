@@ -40,10 +40,16 @@ func TestHandleDetailFetched_StaleIndexIgnored(t *testing.T) {
 	m := newSingleItemModel(t, Action{Verb: testVerbDelete, Past: testPastDeleted})
 
 	require.NotPanics(t, func() {
-		_, _ = m.handleDetailFetched(detailFetchedMsg{index: 5, content: "stale"})
+		_, _ = m.handleDetailFetched(
+			detailFetchedMsg{cache: m.detailCache, index: 5, content: "stale"},
+		)
 	})
 
-	assert.Empty(t, m.detailCache, "a stale out-of-range index must not populate detailCache")
+	assert.Empty(
+		t,
+		m.detailCache.byIndex,
+		"a stale out-of-range index must not populate detailCache",
+	)
 }
 
 func noopFetch(context.Context, jj.Runner, classify.Candidate) (string, error) {
@@ -326,7 +332,7 @@ func TestRunBatch(t *testing.T) {
 			},
 		}
 
-		opID, err := m.runBatch(action, nil)
+		opID, err := m.runBatch(t.Context(), action, nil)
 
 		require.NoError(t, err)
 		assert.Empty(opID)
@@ -344,7 +350,7 @@ func TestRunBatch(t *testing.T) {
 			Apply: func(context.Context, jj.Runner, []string) error { return boom },
 		}
 
-		opID, err := m.runBatch(action, []string{"w"})
+		opID, err := m.runBatch(t.Context(), action, []string{"w"})
 
 		require.ErrorIs(t, err, boom)
 		assert.Empty(opID)
@@ -362,7 +368,7 @@ func TestRunBatch(t *testing.T) {
 			Apply: func(context.Context, jj.Runner, []string) error { return nil },
 		}
 
-		opID, err := m.runBatch(action, []string{"w"})
+		opID, err := m.runBatch(t.Context(), action, []string{"w"})
 
 		require.ErrorIs(t, err, boom)
 		assert.Empty(opID)
@@ -395,7 +401,7 @@ func TestRunCascadeBatch_BeforeLookupError_IsWrapped(t *testing.T) {
 		},
 	}
 
-	opID, err := m.runCascadeBatch(action, []string{testCascadeChainW})
+	opID, err := m.runCascadeBatch(t.Context(), action, []string{testCascadeChainW})
 
 	require.ErrorIs(t, err, boom)
 	assert.Empty(t, opID)
@@ -417,7 +423,7 @@ func TestRunCascadeBatch_ApplyError_IsWrapped(t *testing.T) {
 		Apply: func(context.Context, jj.Runner, []string) error { return boom },
 	}
 
-	opID, err := m.runCascadeBatch(action, []string{testCascadeChainW})
+	opID, err := m.runCascadeBatch(t.Context(), action, []string{testCascadeChainW})
 
 	require.ErrorIs(t, err, boom)
 	assert.Empty(t, opID)
@@ -440,7 +446,7 @@ func TestRunCascadeBatch_AfterLookupError_IsWrapped(t *testing.T) {
 		Apply: func(context.Context, jj.Runner, []string) error { return nil },
 	}
 
-	opID, err := m.runCascadeBatch(action, []string{testCascadeChainW})
+	opID, err := m.runCascadeBatch(t.Context(), action, []string{testCascadeChainW})
 
 	require.ErrorIs(t, err, boom)
 	assert.Empty(t, opID)

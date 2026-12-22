@@ -684,7 +684,7 @@ func TestForkKeepRevset(t *testing.T) {
 			trunk:  defaultTrunkRevset,
 			forks:  []classify.Candidate{{ChangeID: selfChangeID}},
 			selfID: selfChangeID,
-			expect: "::(trunk()) | ::(bookmarks()) | ::@",
+			expect: "::(trunk()) | ::(bookmarks()) | ::working_copies()",
 		},
 		{
 			name:  "excludes self from others",
@@ -694,7 +694,7 @@ func TestForkKeepRevset(t *testing.T) {
 				{ChangeID: "other"},
 			},
 			selfID: selfChangeID,
-			expect: "::(trunk()) | ::(bookmarks()) | ::@ | ::(change_id(other))",
+			expect: "::(trunk()) | ::(bookmarks()) | ::working_copies() | ::(change_id(other))",
 		},
 	}
 
@@ -702,7 +702,9 @@ func TestForkKeepRevset(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := forkKeepRevset(tt.trunk, tt.forks, tt.selfID)
+			got := forkKeepRevset(
+				tt.trunk, tt.forks, classify.Candidate{ChangeID: tt.selfID},
+			)
 			assert.Equal(t, tt.expect, got)
 		})
 	}
@@ -1232,7 +1234,7 @@ func TestNewBookmarkContext(t *testing.T) {
 	trunk := defaultTrunkRevset
 	c := classify.Candidate{ChangeID: "c1", LocalBookmarks: []string{bookmarkFeat}}
 	keep := classify.KeepRevset(trunk, bookmarksExceptSelf(c))
-	chainKey := jj.Key("log", "-r", classify.PrivateChainRevset(c.ChangeID, keep), "-T",
+	chainKey := jj.Key("log", "-r", classify.PrivateChainRevset(c, keep), "-T",
 		`self.change_id().shortest() ++ "\n"`, "--no-graph")
 
 	t.Run("show error", func(t *testing.T) {
@@ -1296,13 +1298,13 @@ func TestNewForkContext(t *testing.T) {
 	trunk := commitsTrunk
 
 	descKeyFor := func(c classify.Candidate) string {
-		return jj.Key("log", "-r", classify.DescendantsRevset(c.ChangeID), "-T",
+		return jj.Key("log", "-r", classify.DescendantsRevset(c), "-T",
 			`self.change_id().shortest() ++ "\n"`, "--no-graph")
 	}
 	chainKeyFor := func(c classify.Candidate, forks []classify.Candidate) string {
-		keep := forkKeepRevset(trunk, forks, c.ChangeID)
+		keep := forkKeepRevset(trunk, forks, c)
 
-		return jj.Key("log", "-r", classify.PrivateChainRevset(c.ChangeID, keep), "-T",
+		return jj.Key("log", "-r", classify.PrivateChainRevset(c, keep), "-T",
 			`self.change_id().shortest() ++ "\n"`, "--no-graph")
 	}
 
@@ -1576,7 +1578,8 @@ func TestReviewCandidates_NonInteractive_FailsFast(t *testing.T) {
 }
 
 func withNoRemoteBookmarks(fake *jj.Fake, trunk string) *jj.Fake {
-	fake.Stdout[jj.Key("bookmark", "list", "-T", `if(!remote && present, name ++ "\n")`)] = ""
+	fake.Stdout[jj.Key("bookmark", "list", "-T", jj.LocalBookmarkNamesTemplate)] = ""
+	fake.Stdout[jj.Key("log", "-r", trunk, "-T", jj.BookmarkNamesAtTemplate, "--no-graph")] = `["main"]` + "\n"
 
 	for _, revset := range []string{
 		classify.MergedRemoteBookmarks(trunk), classify.UnmergedRemoteBookmarks(trunk),

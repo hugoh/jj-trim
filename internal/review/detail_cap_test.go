@@ -64,8 +64,8 @@ func TestHandleDetailFetched_CapsHugeContent(t *testing.T) {
 	m := newSingleItemModel(t, Action{Verb: testVerbDelete, Past: testPastDeleted})
 
 	_, _ = m.handleDetailFetched(
-		detailFetchedMsg{index: 0, content: strings.Repeat("x", 1_000_000)},
+		detailFetchedMsg{cache: m.detailCache, index: 0, content: strings.Repeat("x", 1_000_000)},
 	)
 
-	require.Less(t, len(m.detailCache[0]), 100_000)
+	require.Less(t, len(m.detailCache.byIndex[0]), 100_000)
 }

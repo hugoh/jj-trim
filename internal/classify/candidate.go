@@ -14,16 +14,28 @@ import (
 // around jj's own json() template function rather than a hand-rolled
 // delimiter scheme (jj already solved the escaping problem for arbitrary
 // commit-message content).
+//
+// Conflicted bookmarks are left out of local_bookmarks: jj resolves one to
+// each of its sides, so it can look merged because of one side while the
+// other holds work that isn't, and deleting it drops both.
+//
+// has_tracked_remote can't ask local bookmarks for tracked(), which is only
+// ever true of remote ones. A tracked bookmark either has its remote
+// counterpart on this commit too, or is out of sync with it.
 const templateFields = `"{\"change_id\":" ++ json(self.change_id()) ++ ` +
 	`",\"change_id_short\":" ++ json(self.change_id().shortest()) ++ ` +
 	`",\"description\":" ++ json(self.description()) ++ ` +
-	`",\"local_bookmarks\":" ++ json(self.local_bookmarks().map(|b| b.name())) ++ ` +
+	`",\"local_bookmarks\":" ++ json(self.local_bookmarks()` +
+	`.filter(|b| !b.conflict()).map(|b| b.name())) ++ ` +
 	`",\"commit_timestamp\":" ++ json(self.committer().timestamp()) ++ ` +
 	`",\"files_changed\":" ++ json(self.diff().files().len()) ++ ` +
 	`",\"lines_added\":" ++ json(self.diff().stat().total_added()) ++ ` +
 	`",\"lines_removed\":" ++ json(self.diff().stat().total_removed()) ++ ` +
-	`",\"has_tracked_remote\":" ++ json(self.local_bookmarks().filter(|b| b.tracked()).len() > 0) ++ ` +
+	`",\"has_tracked_remote\":" ++ json(` +
+	`self.remote_bookmarks().filter(|b| b.tracked() && b.remote() != "git").len() > 0 || ` +
+	`self.local_bookmarks().filter(|b| !b.synced()).len() > 0) ++ ` +
 	`",\"commit_id\":" ++ json(self.commit_id()) ++ ` +
+	`",\"divergent\":" ++ json(self.divergent()) ++ ` +
 	`",\"remote_bookmarks\":[" ++ self.remote_bookmarks()` +
 	`.filter(|b| (!b.tracked() || !b.tracking_present()) && b.remote() != "git")` +
 	`.map(|b| "{\"name\":" ++ json(b.name()) ++ ",\"remote\":" ++ json(b.remote()) ++ ` +
@@ -47,6 +59,9 @@ const Template = templateFields + ` ++ "}\n"`
 const TemplateWithDuplicateKey = templateFields +
 	` ++ ",\"parent_change_ids\":" ++ json(self.parents().map(|p| p.change_id())) ++ ` +
 	`",\"diff_hash\":" ++ json(hash(self.diff().git())) ++ "}\n"`
+
+// shortCommitIDLen matches the commit id length in jj's default log template.
+const shortCommitIDLen = 8
 
 // shortestIDPrefix mirrors jj's ShortestIdPrefix JSON shape ({"prefix":
 // ..., "rest": ...}) — the same split jj log itself highlights the
@@ -82,8 +97,11 @@ func (c Candidate) RemoteIDs() []string {
 // Candidate is a single commit or bookmark surfaced by one of the
 // classification revsets, parsed from jj's own JSON template output.
 type Candidate struct {
-	ChangeID        string           `json:"change_id"`
-	CommitID        string           `json:"commit_id"`
+	ChangeID string `json:"change_id"`
+	CommitID string `json:"commit_id"`
+	// Divergent is true if other visible commits share ChangeID, which then
+	// doesn't identify this one — see Revset and ShowID.
+	Divergent       bool             `json:"divergent"`
 	RemoteBookmarks []RemoteRef      `json:"remote_bookmarks"`
 	ChangeIDShort   shortestIDPrefix `json:"change_id_short"`
 	Description     string           `json:"description"`
@@ -113,9 +131,36 @@ type Candidate struct {
 
 // ShortChangeID returns the shortest-unique change id prefix jj would
 // highlight in `jj log`'s own rendering, so the legend built from this
-// data lines up with the change ids shown in the preview graph.
+// data lines up with the change ids shown in the preview graph. A divergent
+// candidate also gets its commit id, which is all that tells it apart.
 func (c Candidate) ShortChangeID() string {
-	return c.ChangeIDShort.Prefix + c.ChangeIDShort.Rest
+	id := c.ChangeIDShort.Prefix + c.ChangeIDShort.Rest
+	if c.Divergent {
+		id += " (divergent, " + c.CommitID[:min(len(c.CommitID), shortCommitIDLen)] + ")"
+	}
+
+	return id
+}
+
+// Revset returns the revset for c alone. For a divergent change that takes
+// the commit id; intersecting it with the change id makes the result empty,
+// rather than a hidden commit, if c was rewritten since it was read.
+func (c Candidate) Revset() string {
+	if c.Divergent {
+		return fmt.Sprintf("(%s & %s)", ChangeIDRevset(c.ChangeID), c.CommitID)
+	}
+
+	return ChangeIDRevset(c.ChangeID)
+}
+
+// ShowID returns the id to pass to `jj show`, which rejects the change id of
+// a divergent change.
+func (c Candidate) ShowID() string {
+	if c.Divergent {
+		return c.CommitID
+	}
+
+	return c.ChangeID
 }
 
 // HasDescription reports whether the candidate has a non-empty commit
@@ -276,9 +321,8 @@ func ParseCandidates(jsonl string) ([]Candidate, error) {
 	return candidates, nil
 }
 
-// SortOldestFirst sorts candidates by commit timestamp ascending, per
-// DESIGN.md's review-flow ordering (oldest, least-likely-active forks
-// first).
+// SortOldestFirst sorts candidates by commit timestamp ascending, so that
+// review starts with the oldest, least-likely-active forks.
 func SortOldestFirst(candidates []Candidate) {
 	slices.SortFunc(candidates, func(a, b Candidate) int {
 		return a.CommitTimestamp.Compare(b.CommitTimestamp)

@@ -2,6 +2,7 @@ package jj
 
 import (
 	"context"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"slices"
@@ -9,6 +10,12 @@ import (
 )
 
 const cmdBookmark = "bookmark"
+
+// Templates printing bookmark names as JSON, one value per line.
+const (
+	LocalBookmarkNamesTemplate = `if(!remote && present, json(name) ++ "\n")`
+	BookmarkNamesAtTemplate    = `json(self.bookmarks().map(|b| b.name())) ++ "\n"`
+)
 
 // Log runs `jj log` against revset with the given -T template and returns
 // captured stdout for parsing.
@@ -151,7 +158,7 @@ func GitFetch(ctx context.Context, r Runner) error {
 
 // LastOpID returns the id of the most recent operation in `jj op log`, so
 // callers can report it as the undo point for a batch of changes just
-// applied (per DESIGN.md's op-log-as-safety-net pattern).
+// applied (the op log is the safety net).
 func LastOpID(ctx context.Context, r Runner) (string, error) {
 	out, err := r.Run(
 		ctx,
@@ -216,23 +223,63 @@ func OpShow(ctx context.Context, r Runner, opID string) (string, error) {
 // LocalBookmarkNames returns the names of all local bookmarks, leaving out
 // deleted ones whose deletion is still to be pushed.
 func LocalBookmarkNames(ctx context.Context, r Runner) ([]string, error) {
-	out, err := r.Run(ctx, cmdBookmark, "list", "-T", `if(!remote && present, name ++ "\n")`)
+	out, err := r.Run(ctx, cmdBookmark, "list", "-T", LocalBookmarkNamesTemplate)
 	if err != nil {
 		return nil, fmt.Errorf("jj bookmark list: %w", err)
 	}
 
-	return strings.Fields(out), nil
+	return parseJSONLines[string](out)
+}
+
+// BookmarkNamesAt returns the names of the local and remote bookmarks on the
+// commits in revset.
+func BookmarkNamesAt(ctx context.Context, r Runner, revset string) ([]string, error) {
+	out, err := Log(ctx, r, revset, BookmarkNamesAtTemplate)
+	if err != nil {
+		return nil, err
+	}
+
+	lists, err := parseJSONLines[[]string](out)
+
+	return slices.Concat(lists...), err
+}
+
+// parseJSONLines decodes one JSON value per line. Names are read as JSON
+// because jj prints one that isn't a plain symbol quoted, e.g. "fix#1".
+func parseJSONLines[T any](out string) ([]T, error) {
+	var values []T
+
+	for line := range strings.Lines(out) {
+		var v T
+		if err := json.Unmarshal([]byte(line), &v); err != nil {
+			return nil, fmt.Errorf("parsing jj output %q: %w", line, err)
+		}
+
+		values = append(values, v)
+	}
+
+	return values, nil
 }
 
 // RemoteBookmarkIDs returns every remote bookmark jj knows of, as name@remote.
 func RemoteBookmarkIDs(ctx context.Context, r Runner) ([]string, error) {
 	out, err := r.Run(ctx, cmdBookmark, "list", "--all-remotes",
-		"-T", `if(remote && present, name ++ "@" ++ remote ++ "\n")`)
+		"-T", `if(remote && present, "[" ++ json(name) ++ "," ++ json(remote) ++ "]\n")`)
 	if err != nil {
 		return nil, fmt.Errorf("jj bookmark list: %w", err)
 	}
 
-	return strings.Fields(out), nil
+	refs, err := parseJSONLines[[2]string](out)
+	if err != nil {
+		return nil, err
+	}
+
+	ids := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		ids = append(ids, ref[0]+"@"+ref[1])
+	}
+
+	return ids, nil
 }
 
 // RemoteBookmarksDelete deletes bookmarks on remote in a single push, so

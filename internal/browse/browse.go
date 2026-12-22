@@ -84,16 +84,21 @@ func Run(
 	program := tea.NewProgram(m, tea.WithInput(stdin), tea.WithOutput(stdout), tea.WithContext(ctx))
 
 	finalModel, err := program.Run()
+
+	var (
+		result     review.Result
+		outcomeErr error
+	)
+
+	if fm, ok := finalModel.(*model); ok {
+		result, outcomeErr = resultFromFinishedModel(fm)
+	}
+
 	if err != nil {
-		return review.Result{}, fmt.Errorf("browse tui: %w", err)
+		return result, fmt.Errorf("browse tui: %w", err)
 	}
 
-	fm, ok := finalModel.(*model)
-	if !ok {
-		return review.Result{}, nil
-	}
-
-	return resultFromFinishedModel(fm)
+	return result, outcomeErr
 }
 
 // resultFromFinishedModel recovers Run's return value from browse's own

@@ -30,7 +30,7 @@ func remoteBookmarks(
 
 	// A remote branch sharing a local bookmark's name (e.g. upstream's main)
 	// is not a leftover; the usual trunk names are excluded even without one.
-	excluded := slices.Concat(local, []string{"main", "master", "trunk"})
+	excluded := slices.Concat(local, usualTrunkNames)
 	protected := compileProtectedGlobs(protectedGlobs)
 
 	merged, err := queryRemoteBookmarks(

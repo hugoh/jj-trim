@@ -36,11 +36,13 @@ func TestHandleDetailFetched_PrependsReasonHeader(t *testing.T) {
 	m := newModel(t.Context(), &jj.Fake{}, []Item{wItem()},
 		Action{Verb: "delete", Past: "deleted", Apply: jj.BookmarkDelete}, fetch)
 
-	updated, _ := m.handleDetailFetched(detailFetchedMsg{index: 0, content: "jj show output"})
+	updated, _ := m.handleDetailFetched(
+		detailFetchedMsg{cache: m.detailCache, index: 0, content: "jj show output"},
+	)
 	mm, ok := updated.(*model)
 	require.True(t, ok)
 
-	got := mm.detailCache[0]
+	got := mm.detailCache.byIndex[0]
 	info := classify.Describe(classify.ReasonNoDescription)
 
 	assert.Contains(t, got, info.Short)
@@ -62,11 +64,13 @@ func TestHandleDetailFetched_ErrorPath_StillShowsReasonHeader(t *testing.T) {
 	m := newModel(t.Context(), &jj.Fake{}, items,
 		Action{Verb: "delete", Past: "deleted", Apply: jj.BookmarkDelete}, fetch)
 
-	updated, _ := m.handleDetailFetched(detailFetchedMsg{index: 0, err: assert.AnError})
+	updated, _ := m.handleDetailFetched(
+		detailFetchedMsg{cache: m.detailCache, index: 0, err: assert.AnError},
+	)
 	mm, ok := updated.(*model)
 	require.True(t, ok)
 
-	got := mm.detailCache[0]
+	got := mm.detailCache.byIndex[0]
 	info := classify.Describe(classify.ReasonHasDescription)
 
 	assert.Contains(t, got, info.Short)
