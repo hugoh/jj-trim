@@ -50,14 +50,14 @@ nfpms:
 publishers:
   - name: cloudsmith-apt
     # A pre-release goes to the GitHub release only, so apt/dnf keep serving the stable version.
-    disable: "{{ .IsPrerelease }}"
+    disable: "{{ if .Prerelease }}true{{ end }}"
     cmd: >-
       sh -c 'case "$0" in *_armv7.deb) ;; *.deb) cloudsmith push deb -W hugoh-oss/jj-trim/any-distro/any-version "$0";; esac'
       {{ .ArtifactPath }}
     env:
       - CLOUDSMITH_API_KEY={{ .Env.CLOUDSMITH_API_KEY }}
   - name: cloudsmith-rpm
-    disable: "{{ .IsPrerelease }}"
+    disable: "{{ if .Prerelease }}true{{ end }}"
     cmd: >-
       sh -c 'case "$0" in *.rpm) cloudsmith push rpm -W hugoh-oss/jj-trim/any-distro/any-version "$0";; esac'
       {{ .ArtifactPath }}
