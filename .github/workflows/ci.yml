@@ -32,12 +32,12 @@ concurrency:
 
 jobs:
   hk:
-    uses: hugoh/go-tools/.github/workflows/go-hk.yml@c713970abe773435ce01d048aab21d5a904979a9 # v1.34.11
+    uses: hugoh/go-tools/.github/workflows/go-hk.yml@a94fdc28df052686599fd40ff71f6a39be37aa0f # v1.36.1
     permissions:
       contents: read
 
   goci:
-    uses: hugoh/go-tools/.github/workflows/go-ci.yml@c713970abe773435ce01d048aab21d5a904979a9 # v1.34.11
+    uses: hugoh/go-tools/.github/workflows/go-ci.yml@a94fdc28df052686599fd40ff71f6a39be37aa0f # v1.36.1
     permissions:
       contents: read
 
@@ -56,9 +56,11 @@ jobs:
 
   release:
     needs: ci-gate
-    uses: hugoh/go-tools/.github/workflows/go-release.yml@c713970abe773435ce01d048aab21d5a904979a9 # v1.34.11
+    uses: hugoh/go-tools/.github/workflows/go-release.yml@a94fdc28df052686599fd40ff71f6a39be37aa0f # v1.36.1
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     with:
       bump_type: ${{ inputs.bump_type || 'auto' }}
       version: ${{ inputs.version || '' }}
