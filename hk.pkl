@@ -13,11 +13,8 @@ local linters: Mapping<String, Step> = (Base.base) {
   ["trailing_whitespace"] = (Builtins.trailing_whitespace) {
     condition = "false"
   }
-  // hugoh/go-tools' own self-referential workflow pins are rendered by this
-  // template using the raw commit hash with no version comment; excluding
-  // them from pinact keeps that comment-less form stable so copier update's
-  // 3-way merge never has to reconcile a pinact-added comment against the
-  // template's un-commented rendering
+  // hugoh/go-tools' workflow pins are rendered by this template, so pinact
+  // must not rewrite them: copier update's 3-way merge would then conflict
   ["pinact"] = (Builtins.pinact) {
     check_diff = "pinact run --verify --check --exclude 'hugoh/go-tools.*' {{ files }}"
     fix = "pinact run --verify --exclude 'hugoh/go-tools.*' {{ files }}"
