@@ -52,14 +52,14 @@ publishers:
     # A pre-release goes to the GitHub release only, so apt/dnf keep serving the stable version.
     disable: "{{ if .Prerelease }}true{{ end }}"
     cmd: >-
-      sh -c 'case "$0" in *_armv7.deb) ;; *.deb) cloudsmith push deb -W hugoh-oss/jj-trim/any-distro/any-version "$0";; esac'
+      sh -c 'case "$0" in *_armv7.deb) ;; *.deb) cloudsmith push deb -W hugoh-oss/jj-trim/any-distro/any-version "$0" --republish;; esac'
       {{ .ArtifactPath }}
     env:
       - CLOUDSMITH_API_KEY={{ .Env.CLOUDSMITH_API_KEY }}
   - name: cloudsmith-rpm
     disable: "{{ if .Prerelease }}true{{ end }}"
     cmd: >-
-      sh -c 'case "$0" in *.rpm) cloudsmith push rpm -W hugoh-oss/jj-trim/any-distro/any-version "$0";; esac'
+      sh -c 'case "$0" in *.rpm) cloudsmith push rpm -W hugoh-oss/jj-trim/any-distro/any-version "$0" --republish;; esac'
       {{ .ArtifactPath }}
     env:
       - CLOUDSMITH_API_KEY={{ .Env.CLOUDSMITH_API_KEY }}
@@ -83,6 +83,8 @@ brews:
     homepage: "https://github.com/hugoh/jj-trim"
 release:
   prerelease: auto
+  # Lets a re-run finish a release that failed partway.
+  replace_existing_artifacts: true
 
 changelog:
   use: git
@@ -91,18 +93,19 @@ changelog:
     - title: "⚠️ Breaking Changes"
       regexp: '^.*?(\w+)(\(.+\))??!:.+$'
       order: 0
-    - title: Features
-      regexp: '^.*?feat(\([[:word:]]+\))??!?:.+$'
-      order: 1
-    - title: Bug Fixes
-      regexp: '^.*?fix(\([[:word:]]+\))??!?:.+$'
-      order: 2
-    - title: Documentation
-      regexp: '^.*?docs?(\([[:word:]]+\))??!?:.+$'
-      order: 3
+    # The first match wins, so this must precede the plain feat/fix groups.
     - title: Dependency Updates
       regexp: '^.*?(feat|fix|chore)\(deps\).*:.+$'
       order: 900
+    - title: Features
+      regexp: '^.*?feat(\([^)]+\))??!?:.+$'
+      order: 1
+    - title: Bug Fixes
+      regexp: '^.*?fix(\([^)]+\))??!?:.+$'
+      order: 2
+    - title: Documentation
+      regexp: '^.*?docs?(\([^)]+\))??!?:.+$'
+      order: 3
     - title: Others
       order: 999
   filters:
